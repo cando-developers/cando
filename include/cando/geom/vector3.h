@@ -38,7 +38,7 @@ This is an open source license for the CANDO software from Temple University, bu
 #include <clasp/core/foundation.h>
 #include <clasp/core/lispStream.fwd.h>
 #include <cando/chem/nVector.fwd.h>
-//#include "core/archive.fwd.h"
+#include <cando/geom/geomPackage.fwd.h>
 
 
 #define MY_PI 3.1415926535897932
