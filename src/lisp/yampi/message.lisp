@@ -2,6 +2,39 @@
 
 (defconstant +zmq-poll-timeout+ 500)
 
+(defparameter *receive-batch-limit* 64
+  "Maximum messages per receive batch for callers that drain ready sockets.")
+
+(defgeneric message-metrics-enabled-p (channel)
+  (:method (channel) (declare (ignore channel)) nil))
+
+(defgeneric report-message-metrics (channel metrics)
+  (:documentation "Receive frame sizes and timings, never payload contents.")
+  (:method (channel metrics) (declare (ignore channel metrics)) nil))
+
+(defun message-clock ()
+  (/ (get-internal-real-time) (float internal-time-units-per-second 1d0)))
+
+(defun send-part (socket channel code position part &key sndmore)
+  "Serialize and send a frame, optionally measuring wire conversion and send."
+  (if (not (message-metrics-enabled-p channel))
+      (pzmq:send socket (serialize channel position part) :sndmore sndmore)
+      (let* ((start (message-clock))
+             (serialized (serialize channel position part))
+             (serialized-at (message-clock))
+             (wire (if (stringp serialized)
+                       (babel:string-to-octets serialized :encoding cffi:*default-foreign-encoding*)
+                       serialized))
+             (converted-at (message-clock)))
+        (multiple-value-prog1 (pzmq:send socket wire :sndmore sndmore)
+          (report-message-metrics
+           channel (list :phase :send :code code :position position
+                         :chars (if (stringp serialized) (length serialized) 0)
+                         :bytes (if (typep wire 'sequence) (length wire) 0)
+                         :serialize-seconds (- serialized-at start)
+                         :convert-seconds (- converted-at serialized-at)
+                         :send-seconds (- (message-clock) converted-at)))))))
+
 (defun more-parts-p (msg)
   (not (zerop (pzmq::%msg-more msg))))
 
@@ -43,17 +76,51 @@
                                 (list :array :uint8 length)
                                 :element-type '(unsigned-byte 8))))
 
+(defgeneric translate-frame (channel code position part length)
+  (:documentation "Translate a payload frame using its deserialized message CODE.
+PART is a foreign buffer valid only during this call; copy or decode it before
+returning. The default preserves existing TRANSLATE specializations.")
+  (:method (channel code position part length)
+    (declare (ignore code))
+    (translate channel position part length)))
+
 (defgeneric deserialize (channel position part)
   (:method (channel position part)
     (declare (ignore channel position))
     part))
 
-(defun read-part (socket msg channel position)
+(defun read-part (socket msg channel position &optional (code nil code-p))
   (pzmq:msg-recv msg socket)
-  (let ((str (translate channel position
-                        (pzmq:msg-data msg)
-                        (pzmq:msg-size msg))))
-    (deserialize channel position str)))
+  ;; Begin timing after MSG-RECV: waiting for traffic is not decoding time.
+  (let* ((enabled (message-metrics-enabled-p channel))
+         (start (when enabled (message-clock)))
+         (str (if code-p
+                 (translate-frame channel code position
+                                  (pzmq:msg-data msg) (pzmq:msg-size msg))
+                 (translate channel position
+                            (pzmq:msg-data msg) (pzmq:msg-size msg))))
+         (converted-at (when enabled (message-clock)))
+         (result (deserialize channel position str)))
+    (when enabled
+      (report-message-metrics
+       channel (list :phase :receive :code (if (eql position 0) result code)
+                     :position position :bytes (pzmq:msg-size msg)
+                     :chars (if (stringp str) (length str) 0)
+                     :convert-seconds (- converted-at start)
+                     :parse-seconds (- (message-clock) converted-at))))
+    result))
+
+(defun read-message (socket msg channel)
+  "Read code and payload after any routing identity has been consumed."
+  (let ((code (read-part socket msg channel 0)))
+    (cons code
+          (loop for position from 1
+                while (more-parts-p msg)
+                collect (read-part socket msg channel position code)))))
+
+(defun read-message-parts (socket msg channel)
+  "Compatibility entry point for receiving a code and its payload frames."
+  (read-message socket msg channel))
 
 (defclass channel ()
   ((context :reader context
@@ -95,9 +162,8 @@
                    unless (zerop poll)
                      do (pzmq:with-message msg
                           (let* ((identity (read-part control msg channel nil))
-                                 (args (loop for position from 0
-                                             while (more-parts-p msg)
-                                             collect (read-part control msg channel position))))
+                                 (args (when (more-parts-p msg)
+                                         (read-message control msg channel))))
                             (apply #'receive channel identity args)))
                    do (idle channel)))
         (pzmq:close control)
@@ -148,20 +214,20 @@
 (defmethod send ((channel server) (identity null) code &rest parts)
   (bordeaux-threads:with-lock-held ((broadcast-send-lock channel))
     (let ((broadcast (broadcast channel)))
-      (pzmq:send broadcast (serialize channel 0 code) :sndmore (and parts t))
+      (send-part broadcast channel code 0 code :sndmore (and parts t))
       (loop for (part . remaining) on parts
             for position from 1
-            do (pzmq:send broadcast (serialize channel position part)
+            do (send-part broadcast channel code position part
                           :sndmore (and remaining t))))))
 
 (defmethod send ((channel server) identity code &rest parts)
   (bordeaux-threads:with-lock-held ((control-send-lock channel))
     (let ((control (control channel)))
-      (pzmq:send control (serialize channel nil identity) :sndmore t)
-      (pzmq:send control (serialize channel 0 code) :sndmore (and parts t))
+      (send-part control channel code nil identity :sndmore t)
+      (send-part control channel code 0 code :sndmore (and parts t))
       (loop for (part . remaining) on parts
             for position from 1
-            do (pzmq:send control (serialize channel position part)
+            do (send-part control channel code position part
                           :sndmore (and remaining t))))))
 
 (defclass client (channel) ())
@@ -181,9 +247,7 @@
            (flet ((recv (socket)
                     (pzmq:with-message msg
                       (apply #'receive channel nil
-                             (loop for position from 0
-                                   while (or (zerop position) (more-parts-p msg))
-                                   collect (read-part socket msg channel position))))))
+                             (read-message socket msg channel)))))
              (pzmq:with-poll-items items ((control :pollin) (broadcast :pollin))
                (loop for poll = (pzmq:poll items +zmq-poll-timeout+)
                      when (pzmq:revents items 0)
@@ -233,10 +297,10 @@
 (defmethod send ((channel client) (identity null) code &rest parts)
   (bordeaux-threads:with-lock-held ((control-send-lock channel))
     (let ((control (control channel)))
-      (pzmq:send control (serialize channel 0 code) :sndmore (and parts t))
+      (send-part control channel code 0 code :sndmore (and parts t))
       (loop for (part . remaining) on parts
             for position from 1
-            do (pzmq:send control (serialize channel position part)
+            do (send-part control channel code position part
                           :sndmore (and remaining t))))))
 
 (defun subscribe (channel code)
@@ -276,9 +340,7 @@
            (flet ((recv (socket)
                     (pzmq:with-message msg
                       (apply #'receive channel nil
-                             (loop for position from 0
-                                   while (or (zerop position) (more-parts-p msg))
-                                   collect (read-part socket msg channel position))))))
+                             (read-message socket msg channel)))))
              (pzmq:with-poll-items items ((control :pollin) (broadcast :pollin))
                (loop for poll = (pzmq:poll items +zmq-poll-timeout+)
                      when (pzmq:revents items 0)
@@ -320,10 +382,10 @@
 (defmethod send ((channel inspector) (identity null) code &rest parts)
   (bordeaux-threads:with-lock-held ((control-send-lock channel))
     (let ((control (control channel)))
-      (pzmq:send control (serialize channel 0 code) :sndmore (and parts t))
+      (send-part control channel code 0 code :sndmore (and parts t))
       (loop for (part . remaining) on parts
             for position from 1
-            do (pzmq:send control (serialize channel position part)
+            do (send-part control channel code position part
                           :sndmore (and remaining t))))))
 
 (defun subscribe (channel code)

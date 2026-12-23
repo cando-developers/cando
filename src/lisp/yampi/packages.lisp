@@ -16,6 +16,9 @@
            #:stop
            #:subscribe
            #:translate
+           #:translate-frame
+           #:message-metrics-enabled-p
+           #:report-message-metrics
            #:unsubscribe
            #:*threaded*
            #:inspector))
