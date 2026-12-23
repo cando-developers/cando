@@ -32,9 +32,10 @@
                                   :element-type 'double-float :initial-element 0d0)))
       ;; A nonplanar regular polygon supplies finite bond geometry. The selector
       ;; is deliberately not the first ring joint.
+      ;; CL:PI is a long float; keep coordinates double precision for EXTERNALS.
       (loop for joint in (topology::ring-joints driver)
             for index from 0
-            for phase = (* 2d0 pi (/ index size))
+            for phase = (* 2d0 (coerce pi 'double-float) (/ index size))
             for offset = (kin:joint/position-index-x3 joint)
             do (setf (aref externals offset) (* 1.4d0 (cos phase))
                      (aref externals (+ offset 1)) (* 1.4d0 (sin phase))

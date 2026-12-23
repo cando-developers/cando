@@ -285,12 +285,16 @@
      (format stream "~a" (name obj)))))
 
 (defclass rotamer (cando.serialize:serializable)
-  ((internals-values :initarg :internals-values :accessor internals-values)
+  ((coordinate-values :initarg :coordinate-values :accessor coordinate-values
+                      :initarg :internals-values :accessor internals-values
+                      :documentation "Geometry triples. Legacy internal callers retain their accessor/initarg.")
    (free-energy :initform 1.0s0 :initarg :free-energy :accessor free-energy)
    (probability :initform 1.0s0 :initarg :probability :accessor probability)))
 
 (defclass fragment-internals (rotamer)
-  ((trainer-index :initarg :trainer-index :accessor trainer-index)
+  ((captured-fragment-definition :initarg :captured-fragment-definition :initform nil :accessor captured-fragment-definition)
+   (captured-fragment-conformation :initarg :captured-fragment-conformation :initform nil :accessor captured-fragment-conformation)
+   (trainer-index :initarg :trainer-index :accessor trainer-index)
    (monomer-context :initarg :monomer-context :accessor monomer-context)
    (energy :initform 0.0s0 :initarg :energy :accessor energy)
    (coordinates :initarg :coordinates :accessor coordinates)
@@ -393,6 +397,8 @@ changing the SHAPE-KEY-CACHE."
   "Copy a fragment and attach an independent snapshot of its measured backbone cache."
   (check-backbone-shape-key-cache cache)
   (make-instance 'fragment-internals-with-shape-key-cache
+                 :captured-fragment-definition (captured-fragment-definition fragment)
+                 :captured-fragment-conformation (captured-fragment-conformation fragment)
                  :monomer-context (monomer-context fragment)
                  :trainer-index (trainer-index fragment)
                  :probability (probability fragment)
@@ -576,6 +582,8 @@ changing the SHAPE-KEY-CACHE."
 (defun copy-fragment-internals (fragment-internals)
   "Shallow copy of fragment-internals"
   (make-instance 'fragment-internals
+                 :captured-fragment-definition (captured-fragment-definition fragment-internals)
+                 :captured-fragment-conformation (captured-fragment-conformation fragment-internals)
                  :monomer-context (monomer-context fragment-internals)
                  :trainer-index (trainer-index fragment-internals)
                  :probability (probability fragment-internals)
@@ -623,7 +631,10 @@ changing the SHAPE-KEY-CACHE."
 
 (defclass rotamers-conformers-database (cando.serialize:serializable)
   ((context-to-rotamers :initarg :context-to-rotamers :initform (make-hash-table) :reader context-to-rotamers)
-   (foldamer-name :initarg :foldamer-name :reader foldamer-name)))
+   (foldamer-name :initarg :foldamer-name :reader foldamer-name)
+   (context-to-fragment-rotamers :initarg :context-to-fragment-rotamers
+                               :initform (make-hash-table :test #'eq)
+                               :reader context-to-fragment-rotamers)))
 
 (defclass rotamers-database (rotamers-conformers-database) ())
 

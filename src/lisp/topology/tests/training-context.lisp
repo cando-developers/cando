@@ -2,6 +2,7 @@
 
 (defun test-training-context-parser ()
   (test-legacy-training-context-parser)
+  (test-training-fragment-parser)
   (let* ((expression
            '(training-context :name "branched"
              :context (side :-side (body :as current)
@@ -101,6 +102,118 @@
                         :shape-kind (backbone :domain-option t))) nil)
             (topology::training-context-parse-error () t)))
   (format t "Training-context parser tests passed.~%")
+  t)
+
+(defun test-training-fragment-parser ()
+  (let* ((context (topology::parse-training-context
+                   '(training-context :name "external alias"
+                     :context ((body :as current) :-dkp (body :as preceding))
+                     :fragment
+                     (:coordinate-system :external
+                      :anchors (:origin (preceding :CG) :x (preceding :CGC) :xy (preceding :NG))
+                      :build ((:ring (current :CGC)) (:ring (preceding :CB)))))))
+         (fragment (topology::training-context-fragment context)))
+    (assert (eq :cartesian (topology::fragment-coordinate-system fragment))))
+  ;; No explicit declaration keeps the existing focus/internal convention,
+  ;; including contexts whose focus has no label at all.
+  (assert (null (topology::training-context-fragment
+                 (topology::parse-training-context
+                  '(training-context :name "default" :context (pro))))))
+  (assert (null (topology::training-context-fragment
+                 (topology::parse-legacy-training-context
+                  '(:description "legacy" :pattern (pro))))))
+  (let* ((context (topology::parse-training-context
+                   '(training-context :name "PRO seed" :context ((pro :as current))
+                     :fragment (:coordinate-system :internal
+                                :build ((:atom (current :CG :HG1 :HG2)))))))
+         (fragment (topology::training-context-fragment context))
+         (selector (first (topology::fragment-build-selectors fragment))))
+    (assert (eq :internal (topology::fragment-coordinate-system fragment)))
+    (assert (null (topology::fragment-anchors fragment)))
+    (assert (eq :atom (topology::fragment-build-selector-kind selector)))
+    (assert (equal '(:CG :HG1 :HG2)
+                   (mapcar #'topology::fragment-atom-reference-atom-name
+                           (topology::fragment-build-selector-references selector)))))
+  ;; CURRENT is a label, not the focus. PRECEDING is not an alias for PREVIOUS.
+  (let* ((expression
+           '(training-context :name "cross-monomer"
+             :context (side :-side (body :as current) :-dkp (pro :as preceding))
+             :fragment
+             (:coordinate-system :cartesian
+              :anchors (:xy (preceding :HG2) :origin (preceding :CG) :x (preceding :HG1))
+              :build ((:ring :CB) (:ring (preceding :C)) (:atom :OG)))))
+         (before (copy-tree expression))
+         (context (topology::parse-training-context expression)))
+    (assert (equal before expression))
+    (labels ((check (context)
+               (let* ((nodes (topology::training-context-nodes context))
+                      (fragment (topology::training-context-fragment context))
+                      (selectors (topology::fragment-build-selectors fragment))
+                      (anchors (topology::fragment-anchors fragment)))
+                 (assert (eq :cartesian (topology::fragment-coordinate-system fragment)))
+                 (assert (eq (first nodes) (topology::training-context-focus context)))
+                 (assert (eq (second nodes)
+                             (topology::fragment-atom-reference-node
+                              (first (topology::fragment-build-selector-references (first selectors))))))
+                 (assert (eq (third nodes)
+                             (topology::fragment-atom-reference-node
+                              (first (topology::fragment-build-selector-references (second selectors))))))
+                 (assert (equal '(:origin :x :xy) (loop for key in anchors by #'cddr collect key)))
+                 (loop for key in '(:origin :x :xy) for name in '(:CG :HG1 :HG2)
+                       for ref = (getf anchors key)
+                       do (assert (eq (third nodes) (topology::fragment-atom-reference-node ref)))
+                          (assert (eq name (topology::fragment-atom-reference-atom-name ref)))))))
+      (check context)
+      ;; New data must round-trip, preserving node identity within the object graph.
+      (let ((*readtable* cando.serialize::*cando-readtable*))
+        (check (cando.serialize:from-string (cando.serialize:as-string context))))))
+  (flet ((reject (fragment &optional (path '((body :as current) :-dkp (pro :as preceding))))
+           (assert
+            (handler-case
+                (progn
+                  (topology::parse-training-context
+                   `(training-context :name "invalid fragment" :context ,path :fragment ,fragment))
+                  nil)
+              (topology::training-context-parse-error () t)))))
+    (dolist (fragment
+              '(nil
+                (:build ((:atom :CG)))
+                (:coordinate-system :unknown :build ((:atom :CG)))
+                (:coordinate-system :internal)
+                (:coordinate-system :internal :build nil)
+                (:coordinate-system :internal :build ((:atom :CG)) :anchors nil)
+                (:coordinate-system :internal :build ((:atom :CG)) :unexpected t)
+                (:coordinate-system :internal :build ((:atom :CG)) :build ((:atom :HG1)))
+                (:coordinate-system :internal :build ((:atom :CG)) :anchors)
+                (:coordinate-system :internal :build ((:unknown :CG)))
+                (:coordinate-system :internal :build ((:atom (current))))
+                (:coordinate-system :internal :build ((:atom (current CG))))
+                (:coordinate-system :internal :build ((:atom (previous :CG))))
+                (:coordinate-system :internal :build ((:atom (nil :CG))))
+                (:coordinate-system :internal :build ((:ring (current :CB :CG))))
+                (:coordinate-system :internal :build ((:ring :CB :extra)))
+                (:coordinate-system :internal :build ((:atom (current :CG . bad))))
+                (:coordinate-system :internal :build ((:atom :CG) . bad))
+                (:coordinate-system :cartesian :build ((:ring :CB)))
+                (:coordinate-system :external :build ((:ring :CB)))
+                (:coordinate-system :cartesian :build ((:ring :CB))
+                 :anchors (:origin (preceding :CG) :x (preceding :HG1)))
+                (:coordinate-system :cartesian :build ((:ring :CB))
+                 :anchors (:origin (preceding :CG) :x (preceding :HG1) :xy (preceding :CG)))
+                (:coordinate-system :cartesian :build ((:ring :CB))
+                 :anchors (:origin (preceding :CG) :x (preceding :HG1) :xy (preceding :HG2) :x :CB))
+                (:coordinate-system :cartesian :build ((:ring :CB))
+                 :anchors (:origin (preceding :CG :HG1) :x :CB :xy :CG))))
+      (reject fragment))
+    (reject '(:coordinate-system :internal :build ((:atom :CG))) '(pro))
+    ;; Multiple packages can declare the same printed label. Explicit labels
+    ;; remain EQ-based, but bare-atom shorthand must not select one arbitrarily.
+    (reject '(:coordinate-system :internal :build ((:atom :CG)))
+            '((body :as current) :-dkp (pro :as topology::current)))
+    (let ((circular (list :coordinate-system :internal)))
+      (setf (cddr circular) circular)
+      (reject circular)))
+  (format t "Training-fragment parser tests passed.~%")
   t)
 
 (defun test-legacy-training-context-parser ()

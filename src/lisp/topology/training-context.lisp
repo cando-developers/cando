@@ -23,6 +23,8 @@
    (nodes :initarg :nodes :reader training-context-nodes)
    (connections :initarg :connections :reader training-context-connections)
    (caps :initarg :caps :reader training-context-caps)
+   (fragment :initarg :fragment :initform nil :reader training-context-fragment
+             :documentation "NIL means all focus-monomer atoms in internal coordinates. Otherwise a fragment declaration, not yet resolved against chemistry.")
    (shape-kind-properties :initarg :shape-kind-properties
                           :reader training-context-shape-kind-properties)
    (expression :initarg :expression :reader training-context-expression)))
@@ -69,6 +71,116 @@
   ((node :initarg :node :reader training-context-selector-node)
    (cache-field :initarg :cache-field :reader training-context-selector-cache-field)
    (output-name :initarg :output-name :reader training-context-selector-output-name)))
+
+(defclass fragment-atom-reference (cando.serialize:serializable)
+  ((node :initarg :node :reader fragment-atom-reference-node)
+   (atom-name :initarg :atom-name :reader fragment-atom-reference-atom-name))
+  (:documentation "An atom name on a shared declaration node, never a trainer atom index."))
+
+(defclass fragment-build-selector (cando.serialize:serializable)
+  ((kind :initarg :kind :reader fragment-build-selector-kind)
+   (references :initarg :references :reader fragment-build-selector-references))
+  (:documentation "An :ATOM selection or a :RING marker. Ring expansion is deferred to chemical resolution."))
+
+(defclass fragment-declaration (cando.serialize:serializable)
+  ((coordinate-system :initarg :coordinate-system :reader fragment-coordinate-system)
+   (build-selectors :initarg :build-selectors :reader fragment-build-selectors)
+   (anchors :initarg :anchors :reader fragment-anchors))
+  (:documentation "Unresolved fragment ownership. ANCHORS is NIL or an :ORIGIN/:X/:XY reference plist."))
+
+(defgeneric parse-training-fragment (foldamer expression nodes)
+  (:documentation "Parse an explicit fragment declaration against labeled context NODES.
+Specialize on FOLDAMER for domain-specific extensions. This validates grammar
+and label identity, not atom existence, ring membership, or anchor geometry."))
+
+(defmethod parse-training-fragment (foldamer expression nodes)
+  (declare (ignore foldamer))
+  (labels ((bad (form control &rest args)
+             (error 'training-context-parse-error :expression form
+                    :format-control "Invalid fragment form ~s: ~a"
+                    :format-arguments (list form (apply #'format nil control args))))
+           (proper (form)
+             (unless (and (listp form)
+                          (handler-case (integerp (list-length form))
+                            (type-error () nil)))
+               (bad form "expected a proper, non-circular list"))
+             form)
+           (options (form allowed required)
+             (proper form)
+             (unless (evenp (length form)) (bad form "option has no value"))
+             (let ((seen nil))
+               (loop for key in form by #'cddr
+                     do (unless (member key allowed) (bad key "unknown option"))
+                        (when (member key seen) (bad key "duplicate option"))
+                        (push key seen))
+               (dolist (key required)
+                 (unless (member key seen) (bad form "missing option ~s" key)))))
+           (current-node (form)
+             ;; Bare atom names have no package-qualified CURRENT symbol.
+             ;; Require exactly one declared label with that name; never use focus.
+             (let ((matches (remove-if-not
+                             (lambda (node)
+                               (let ((label (training-context-node-label node)))
+                                 (and label (string= (symbol-name label) "CURRENT"))))
+                             nodes)))
+               (unless (= 1 (length matches))
+                 (bad form "bare atom names require exactly one :AS CURRENT label"))
+               (first matches)))
+           (references (form multiple-p)
+             (let (node names)
+               (if (keywordp form)
+                   (setf node (current-node form) names (list form))
+                   (progn
+                     (proper form)
+                     (unless (and (consp form) (rest form))
+                       (bad form "expected an atom keyword or (label atom ...)"))
+                     (setf node (find (first form) nodes :key #'training-context-node-label
+                                                       :test #'eq)
+                           names (rest form))
+                     (unless (and (first form) node)
+                       (bad form "undefined context label ~s" (first form)))))
+               (unless (and (every #'keywordp names)
+                            (or multiple-p (= 1 (length names))))
+                 (bad form "expected ~a atom keyword~a"
+                      (if multiple-p "one or more" "one") (if multiple-p "s" "")))
+               (mapcar (lambda (name)
+                         (make-instance 'fragment-atom-reference :node node :atom-name name))
+                       names)))
+           (same-reference-p (a b)
+             (and (eq (fragment-atom-reference-node a) (fragment-atom-reference-node b))
+                  (eq (fragment-atom-reference-atom-name a) (fragment-atom-reference-atom-name b)))))
+    (options expression '(:coordinate-system :build :anchors) '(:coordinate-system :build))
+    (let ((system (getf expression :coordinate-system))
+          (build (proper (getf expression :build)))
+          (anchor-form (getf expression :anchors))
+          (anchors nil))
+      ;; External coordinates are stored in the fragment's local Cartesian frame.
+      (when (eq system :external) (setf system :cartesian))
+      (unless (member system '(:internal :cartesian))
+        (bad system "expected :INTERNAL, :EXTERNAL, or :CARTESIAN"))
+      (unless build (bad build ":BUILD must contain at least one selector"))
+      (if (eq system :cartesian)
+          (progn
+            (options anchor-form '(:origin :x :xy) '(:origin :x :xy))
+            (let ((refs (loop for key in '(:origin :x :xy)
+                              collect (first (references (getf anchor-form key) nil)))))
+              (unless (= 3 (length (remove-duplicates refs :test #'same-reference-p)))
+                (bad anchor-form "anchors must identify three distinct atoms"))
+              (setf anchors (loop for key in '(:origin :x :xy) for ref in refs
+                                  append (list key ref)))))
+          (when (get-properties expression '(:anchors))
+            (bad anchor-form "internal-coordinate fragments do not use Cartesian frame anchors")))
+      (make-instance 'fragment-declaration :coordinate-system system :anchors anchors
+                     :build-selectors
+                     (loop for selector in build
+                           do (proper selector)
+                              (unless (and (= 2 (length selector))
+                                           (member (first selector) '(:atom :ring)))
+                                (bad selector "expected (:ATOM reference) or (:RING reference)"))
+                           collect (make-instance
+                                    'fragment-build-selector :kind (first selector)
+                                    :references (references (second selector)
+                                                            (eq (first selector) :atom))))))))
 
 (defun validate-shape-kind-options (options allowed)
   "Validate a shape-kind property list for use by foldamer-specific methods."
@@ -128,6 +240,9 @@ Sidechain options are optional; pairing semantics are validated elsewhere.
 Kind symbols are recognized by name and normalized to keywords. Cache fields
 are keywords and labels are local symbols compared by EQ. Pairing and source
 options are accepted only inside :SHAPE-KIND, never at the top level.
+:FRAGMENT optionally declares :COORDINATE-SYSTEM, :BUILD selectors, and
+labeled Cartesian :ANCHORS. Its references use the :AS labels in :CONTEXT.
+Without :FRAGMENT, use all focus-monomer atoms in internal coordinates.
 This validates grammar and local references, not chemical compatibility."
   (let ((nodes nil) (connections nil) (caps nil) (selectors nil)
         (labels (make-hash-table :test #'eq))
@@ -216,7 +331,7 @@ This validates grammar and local references, not chemical compatibility."
                    (string= (symbol-name (first expression)) "TRAINING-CONTEXT"))
         (bad expression "expected (training-context ...)"))
       (let ((options (rest expression)))
-        (check-options options '(:name :context :training-caps :shape-kind))
+        (check-options options '(:name :context :training-caps :shape-kind :fragment))
         (multiple-value-bind (kind properties)
             (parse-kind (getf options :shape-kind '(backbone)))
         (let ((name (getf options :name)) (path (getf options :context)))
@@ -246,6 +361,8 @@ This validates grammar and local references, not chemical compatibility."
                   (push (make-instance 'training-context-selector :node node
                                        :cache-field field :output-name field) selectors))))
             (make-instance 'training-context :name name :focus focus
+                           :fragment (when (get-properties options '(:fragment))
+                                       (parse-training-fragment foldamer (getf options :fragment) nodes))
                            :nodes (nreverse nodes) :connections (nreverse connections)
                            :caps (nreverse caps)
                            :shape-kind-properties

@@ -1,0 +1,50 @@
+(defpackage #:topology-deferred-adjustment-tests (:use #:cl) (:export #:run-tests))
+(in-package #:topology-deferred-adjustment-tests)
+
+(defun run-tests ()
+  ;; Real C++ joints: a deferred CM with three hydrogen children.
+  (multiple-value-bind (assembler seed tail internals seed-monomer tail-monomer)
+      (topology-fragment-joint-tests::make-fixture :methyl t)
+    (declare (ignore seed-monomer tail-monomer))
+    (let* ((target (aref tail 2))
+           (adjustment (make-instance 'topology::planar-adjustment :joint target
+                         :specification '(:planar :references (:HG2 :OG))))
+           (all (concatenate 'vector seed tail))
+           (coords (topology:make-coordinates-for-assembler assembler)))
+      (setf (topology::reference-joints adjustment) (list (aref seed 2) (aref tail 1)))
+      (multiple-value-bind (early late) (topology:split-deferred-adjustment-joints all (list adjustment))
+        (assert (= 6 (length early)))
+        (assert (equalp late (subseq tail 2)))
+        (fill coords 73d0)
+        (multiple-value-bind (unused ready)
+            (topology:build-internal-fragment-joints early internals coords)
+          (declare (ignore unused))
+          (let ((before (copy-seq coords)) (before-internals (copy-seq internals)))
+            ;; Missing references fail transactionally.
+            (assert (handler-case
+                        (progn (topology:build-deferred-adjustment-branches assembler (list adjustment) internals coords
+                                 :available-joints (make-hash-table :test #'eq)) nil)
+                      (error () t)))
+            (assert (equalp coords before))
+            (assert (equalp internals before-internals))
+            (multiple-value-bind (result extended)
+                (topology:build-deferred-adjustment-branches assembler (list adjustment) internals coords :available-joints ready)
+              (assert (eq result coords))
+              (assert (= 6 (hash-table-count ready)))
+              (assert (= 10 (hash-table-count extended))))
+            ;; Backbone and reference positions remain byte-for-byte unchanged.
+            (loop for joint across early for index = (kin:joint/position-index-x3 joint)
+                  do (dotimes (axis 3) (assert (= (aref before (+ index axis)) (aref coords (+ index axis))))))
+            ;; Descendants equal a normal build from the corrected target internals.
+            (let ((expected (copy-seq before)))
+              (topology:build-internal-fragment-joints late internals expected :available-joints ready)
+              (loop for a across expected for b across coords do (assert (< (abs (- a b)) 1d-9))))
+            ;; A cross-branch reference reflects supplied coordinates, not a hidden rebuild.
+            (let* ((modified (copy-seq before)) (modified-internals (copy-seq before-internals))
+                   (index (kin:joint/position-index-x3 (aref tail 1))))
+              (incf (aref modified (+ index 2)) .5d0)
+              (topology:build-deferred-adjustment-branches assembler (list adjustment) modified-internals modified :available-joints ready)
+              (assert (> (abs (- (kin:bonded-joint/get-phi target modified-internals)
+                                 (kin:bonded-joint/get-phi target internals))) 1d-6))))))))
+  (format t "Deferred adjustment branch tests passed.~%")
+  t)

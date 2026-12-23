@@ -11,6 +11,11 @@
                                  :new-adjustment new :adjustment future)))
                    '(CM C :plugs (:-eside))))
     (assert (eq (remove-atom-adjustments 'CM) 'CM))
+    (assert (validate-new-adjustment
+             '(:planar :references (CG CAC) :internal (:distance 1.47d0 :angle 120d0))))
+    (dolist (values '((:distance -1) (:angle 180) (:angle 0) (:distance "bad")
+                      (:distance 1 :distance 2) (:unexpected 1) (:angle)))
+      (fails (lambda () (validate-new-adjustment `(:planar :references (CG CAC) :internal ,values)))))
     (let* ((spec '(:planar :references (CE (:plug :+amide))))
            (*named-adjustment-definitions* (make-hash-table :test #'eq)))
       (define-adjustment test-planar (:planar :references (CE (:plug :+amide))))

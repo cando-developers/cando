@@ -55,13 +55,23 @@
     (error "Invalid :new-adjustment declaration: ~s" spec))
   (let ((options (cdr spec)) (seen nil)
         (allowed (if (eq (car spec) :planar)
-                     '(:references)
+                     '(:references :internal)
                      '(:other-hydrogen :references :orientation))))
     (loop for (key value) on options by #'cddr
           do (unless (member key allowed)
                (error "Unknown :new-adjustment option ~s" key))
              (when (member key seen) (error "Duplicate adjustment option ~s" key))
              (push key seen))
+    (when (getf options :internal)
+      (let ((values (getf options :internal)) (keys nil))
+        (unless (and (listp values) (evenp (length values)))
+          (error "Expected :internal (:distance angstroms :angle degrees)"))
+        (loop for (key value) on values by #'cddr
+              do (unless (and (member key '(:distance :angle)) (not (member key keys))
+                              (realp value) (> value 0) (< value most-positive-double-float)
+                              (or (eq key :distance) (< value 180)))
+                   (error "Invalid adjustment internal value ~s ~s" key value))
+                 (push key keys))))
     (when (eq (car spec) :tetrahedral-hydrogens)
       (unless (and (getf options :other-hydrogen)
                    (symbolp (getf options :other-hydrogen)))
@@ -253,20 +263,48 @@ children and :OUT-PLUG-NAME alone do not describe ring-closing bonds."
         (error "Collinear references cannot define a planar adjustment"))
       (map 'vector #'- (unit (map 'vector #'+ a b))))))
 
+(defgeneric internal-adjust-from-externals (adjustment assembler internals coordinates)
+  (:documentation "Update target internals from completed reference coordinates.
+Never rebuild the tree or change COORDINATES. The caller must supply current geometry."))
+
+(defgeneric adjustment-target-joints (adjustment))
+(defgeneric adjustment-reference-joints (adjustment))
+
+(defmethod adjustment-target-joints ((adjustment planar-adjustment))
+  (list (joint adjustment)))
+(defmethod adjustment-target-joints ((adjustment tetrahedral-hydrogens-adjustment))
+  (hydrogen-pair adjustment))
+(defmethod adjustment-reference-joints ((adjustment planar-adjustment))
+  (reference-joints adjustment))
+(defmethod adjustment-reference-joints ((adjustment tetrahedral-hydrogens-adjustment))
+  (reference-joints adjustment))
+
+(defun reconstruct-adjustment-reference-coordinates (adjustment assembler internals)
+  "Compatibility path for legacy callers that have no current external coordinates."
+  (let* ((root (loop for ancestor = (kin:parent (joint adjustment)) then (kin:parent ancestor)
+                     unless (kin:joint/parent-bound-p ancestor) return ancestor))
+         (coords (make-coordinates-for-assembler assembler)))
+    (kin:update-xyz-coords root internals coords)
+    coords))
+
 (defmethod internal-adjust ((adjustment planar-adjustment) assembler internals)
+  (internal-adjust-from-externals adjustment assembler internals
+    (reconstruct-adjustment-reference-coordinates adjustment assembler internals)))
+
+(defmethod internal-adjust-from-externals ((adjustment planar-adjustment) assembler internals coordinates)
+  (declare (ignore assembler))
   (let* ((target (joint adjustment))
          (center (kin:parent target))
          (grandparent (kin:parent center))
          (great-grandparent (kin:parent grandparent))
-         (root (loop for ancestor = center then (kin:parent ancestor)
-                     unless (kin:joint/parent-bound-p ancestor) return ancestor))
-         (coords (make-coordinates-for-assembler assembler))
+         (coords (copy-seq coordinates))
          (ic (kin:joint/position-index-x3 center))
          (itarget (kin:joint/position-index-x3 target))
-         (distance (kin:bonded-joint/get-distance target internals)))
-    ;; Reconstruct current coordinates so a ring-closure reference uses its
-    ;; actual geometry, regardless of where it occurs in the atom tree.
-    (kin:update-xyz-coords root internals coords)
+         (declared (getf (cdr (specification adjustment)) :internal))
+         (distance (coerce (or (getf declared :distance)
+                               (kin:bonded-joint/get-distance target internals)) 'double-float)))
+    (kin:bonded-joint/set-distance target internals distance)
+    ;; Use the completed geometry, including references across ring closures.
     (flet ((bond (reference)
              (let ((index (kin:joint/position-index-x3 reference)))
                (map 'vector #'- (subseq coords index (+ index 3))
@@ -279,7 +317,9 @@ children and :OUT-PLUG-NAME alone do not describe ring-closing bonds."
           (setf (aref coords (+ itarget axis))
                 (+ (aref coords (+ ic axis)) (* distance (aref direction axis)))))
         (kin:bonded-joint/set-theta target internals
-          (geom:calculate-angle-array (kin:joint/position-index-x3 grandparent) ic itarget coords))
+          (if (getf declared :angle)
+              (* (coerce (getf declared :angle) 'double-float) (/ (coerce pi 'double-float) 180d0))
+              (geom:calculate-angle-array (kin:joint/position-index-x3 grandparent) ic itarget coords)))
         (kin:bonded-joint/set-phi target internals
           (geom:calculate-dihedral-array (kin:joint/position-index-x3 great-grandparent)
                                         (kin:joint/position-index-x3 grandparent) ic itarget coords))))))
@@ -307,16 +347,18 @@ children and :OUT-PLUG-NAME alone do not describe ring-closing bonds."
                                            (* sign (sqrt (/ 2.0d0 3.0d0)) n))) bisector normal)))))
 
 (defmethod internal-adjust ((adjustment tetrahedral-hydrogens-adjustment) assembler internals)
+  (internal-adjust-from-externals adjustment assembler internals
+    (reconstruct-adjustment-reference-coordinates adjustment assembler internals)))
+
+(defmethod internal-adjust-from-externals ((adjustment tetrahedral-hydrogens-adjustment) assembler internals coordinates)
+  (declare (ignore assembler))
   (let* ((hydrogen (joint adjustment))
          (center (kin:parent hydrogen))
          (grandparent (kin:parent center))
          (great-grandparent (kin:parent grandparent))
-         (root (loop for ancestor = center then (kin:parent ancestor)
-                     unless (kin:joint/parent-bound-p ancestor) return ancestor))
-         (coords (make-coordinates-for-assembler assembler))
+         (coords (copy-seq coordinates))
          (ic (kin:joint/position-index-x3 center)))
-    ;; Use current internals, never stale atom positions. Do not recurse into adjustments.
-    (kin:update-xyz-coords root internals coords)
+    ;; Both hydrogen directions are calculated from the same completed geometry.
     (flet ((bond (reference)
              (let ((index (kin:joint/position-index-x3 reference)))
                (map 'vector #'- (subseq coords index (+ index 3))

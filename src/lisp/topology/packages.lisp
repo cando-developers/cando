@@ -17,6 +17,8 @@
   ;; source.  One local variable name is not worth losing DECLARE TYPE across the package.
   (:shadow #:debug)
   (:export
+   #:fragment-shape-cache #:make-fragment-shape-cache #:fragment-binning-policy
+   #:fragment-cache-dihedral-joints
    #:training-context #:parse-training-context #:training-context-parse-error
    #:training-context-error-expression #:training-context-expression
    #:training-context-name #:training-context-focus #:training-context-nodes
@@ -35,6 +37,29 @@
    #:training-context-cap-monomer #:training-context-selector
    #:training-context-selector-node #:training-context-selector-cache-field
    #:training-context-selector-output-name
+   #:training-context-fragment #:parse-training-fragment
+   #:fragment-declaration #:fragment-coordinate-system #:fragment-build-selectors #:fragment-anchors
+   #:fragment-atom-reference #:fragment-atom-reference-node #:fragment-atom-reference-atom-name
+   #:fragment-build-selector #:fragment-build-selector-kind #:fragment-build-selector-references
+   #:fragment-context-residues #:internal-fragment-joint-dependencies
+   #:order-internal-fragment-joints #:resolve-internal-fragment-joints
+   #:build-internal-fragment-joints #:build-internal-context-fragment
+   #:internal-adjust-from-externals #:adjustment-target-joints #:adjustment-reference-joints
+   #:split-deferred-adjustment-joints #:build-deferred-adjustment-branches
+   #:fragment-build-step #:make-fragment-build-step #:make-context-fragment-build-step
+   #:fragment-build-step-joints #:fragment-build-step-coordinate-values
+   #:update-fragment-externals
+   #:coordinate-values #:internal-fragment-rotamer #:cartesian-fragment-rotamer
+   #:fragment-rotamers #:context-to-fragment-rotamers #:lookup-fragment-rotamers
+   #:make-fragment-rotamer-catalogue #:record-fragment-conformation
+   #:selected-fragment-build-step #:update-selected-fragment-externals
+   #:attach-training-fragment-conformation #:fragment-catalogue-from-training-fragments
+   #:captured-fragment-definition #:captured-fragment-conformation
+   #:resolved-cartesian-fragment #:resolved-cartesian-fragment-joints
+   #:resolved-cartesian-fragment-references #:resolved-cartesian-fragment-anchors
+   #:resolved-cartesian-fragment-rings #:fragment-rings-containing-atom
+   #:resolve-cartesian-context-fragment #:extract-cartesian-fragment-values
+   #:place-cartesian-fragment
    #:monomer-shape-locus
    #:assembler-check-joints
    #:make-topology-from-residue

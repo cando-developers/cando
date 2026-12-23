@@ -113,6 +113,16 @@ The tetrahedral fixture adds H2. No force field or rotamer library is needed."
       (topology:initialize-adjustment adjustment assembler)
       (assert (eq other (second (topology::reference-joints adjustment))))
       (when (eq mode :ring) (assert (not (eq center (kin:parent other)))))
+      ;; Supplying completed geometry must match the compatibility path, for
+      ;; siblings and ring closures alike, without modifying that geometry.
+      (let ((expected (copy-seq internals)) (actual (copy-seq internals))
+            (completed (copy-seq coords)))
+        (kin:update-xyz-coords root internals completed)
+        (let ((snapshot (copy-seq completed)))
+          (topology:internal-adjust adjustment assembler expected)
+          (topology:internal-adjust-from-externals adjustment assembler actual completed)
+          (map nil #'near expected actual)
+          (assert (equalp snapshot completed))))
       (topology:internal-adjust adjustment assembler internals)
       (kin:update-xyz-coords root internals coords)
       (near (geom:calculate-distance-array ic ih coords) 1d0)
@@ -143,7 +153,25 @@ The tetrahedral fixture adds H2. No force field or rotamer library is needed."
                           (topology::instantiate-joint-adjustment
                            `(:planar :references ,references) target) assembler))))))))))
 
+(defun test-declared-internals ()
+  (multiple-value-bind (assembler internals coords root target other plug-name)
+      (make-fixture :outgoing nil)
+    (declare (ignore other))
+    (let ((adjustment (topology::instantiate-joint-adjustment
+                       `(:planar :references (:B (:plug ,plug-name))
+                         :internal (:distance 1.47d0 :angle 120d0)) target)))
+      (topology:initialize-adjustment adjustment assembler)
+      (topology:internal-adjust-from-externals adjustment assembler internals coords)
+      (kin:update-xyz-coords root internals coords)
+      (let ((target-index (kin:joint/position-index-x3 target))
+            (center-index (kin:joint/position-index-x3 (kin:parent target)))
+            (reference-index (kin:joint/position-index-x3 (kin:parent (kin:parent target)))))
+        (near (geom:calculate-distance-array target-index center-index coords) 1.47d0)
+        (near (geom:calculate-angle-array reference-index center-index target-index coords)
+              (* 2/3 (coerce pi 'double-float)))))))
+
 (defun run-tests ()
+  (test-declared-internals)
   (topology::test-new-adjustments)
   (assert (eq :external (nth-value 1 (find-symbol "WALK-ATAGGREGATE-JOINTS" :topology))))
   (dolist (mode '(:outgoing :incoming :ring))

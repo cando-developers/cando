@@ -25,7 +25,11 @@
                (:file "joint-tree")
                (:file "fold")
                (:file "assembler")
+               (:file "fragment-joints")
+               (:file "fragment-cartesian")
+               (:file "fragment-builder")
                (:file "internals")
+               (:file "fragment-rotamers")
                (:file "derive-topology-group")
                (:file "design")
                (:file "oligomer-space-dag")
@@ -47,7 +51,12 @@
   :description "Regression tests for topology"
   :depends-on ("topology")
   :in-order-to ((test-op (test-op "topology/shape-key-tests")
-                        (test-op "topology/training-context-tests")))
+                        (test-op "topology/training-context-tests")
+                        (test-op "topology/fragment-joint-tests")
+                        (test-op "topology/fragment-cartesian-tests")
+                        (test-op "topology/deferred-adjustment-tests")
+                        (test-op "topology/fragment-builder-tests")
+                        (test-op "topology/fragment-rotamer-tests")))
   :serial t
   :components ((:file "new-adjustment-tests")
                (:file "tests/adjustments")
@@ -88,6 +97,43 @@
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :cl-user :test-training-context-parser)))
+
+(defsystem "topology/fragment-joint-tests"
+  :description "Internal-fragment selection, dependency ordering, and subset coordinate updates"
+  :depends-on ("topology")
+  :components ((:file "tests/fragment-joints"))
+  :perform (test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :topology-fragment-joint-tests :run-tests)))
+
+(defsystem "topology/fragment-cartesian-tests"
+  :description "Cross-residue ring selection and rigid fragment placement"
+  :depends-on ("topology")
+  :components ((:file "tests/fragment-cartesian"))
+  :perform (test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :topology-fragment-cartesian-tests :run-tests)))
+
+(defsystem "topology/deferred-adjustment-tests"
+  :depends-on ("topology/fragment-joint-tests")
+  :components ((:file "tests/deferred-adjustments"))
+  :perform (test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :topology-deferred-adjustment-tests :run-tests)))
+
+(defsystem "topology/fragment-builder-tests"
+  :depends-on ("topology/fragment-joint-tests")
+  :components ((:file "tests/fragment-builder"))
+  :perform (test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :topology-fragment-builder-tests :run-tests)))
+
+(defsystem "topology/fragment-rotamer-tests"
+  :depends-on ("topology/fragment-joint-tests")
+  :components ((:file "tests/fragment-rotamers"))
+  :perform (test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :topology-fragment-rotamer-tests :run-tests)))
 
 (defsystem "topology/documentation"
   :description "Documentation for topology system"

@@ -57,17 +57,20 @@ Create topology instances using a graph described using an s-expression.
     (format stream "~a ~a" (name obj) (constitution-atom-index obj))))
 
 (defun order-children (children)
-  "Order the children so that hydrogen atoms follow heavy atoms.
-Keep the heavy atoms and hydrogens in the order they were found."
-  (when (= (length children) 1)
-    (return-from order-children children))
-  (let ((build-order-count (count-if (lambda (xxx)
-                                       (getf (property-list xxx) :build-order))
-                                     children)))
-    (when (> build-order-count 1)
-      (if (= build-order-count (length children))
-          (error "Add a sort of the children by build order")
-          (error "One child in ~s has :build-order and so all children must have it" children))))
+  "Honor distinct integer :BUILD-ORDER values on every sibling when supplied.
+Otherwise put heavy atoms before hydrogens, preserving order within each group."
+  (let* ((missing (gensym "MISSING"))
+         (orders (mapcar (lambda (child) (getf (property-list child) :build-order missing)) children)))
+    (when (some (lambda (order) (not (eq order missing))) orders)
+      (when (member missing orders :test #'eq)
+        (error "One child in ~s has :build-order and so all children must have it" children))
+      (unless (every #'integerp orders)
+        (error ":build-order values must be integers: ~s" orders))
+      (unless (= (length orders) (length (remove-duplicates orders :test #'=)))
+        (error "Sibling :build-order values must be distinct: ~s" orders))
+      (return-from order-children
+        (stable-sort (copy-list children) #'<
+                     :key (lambda (child) (getf (property-list child) :build-order))))))
   (multiple-value-bind (heavy-atom-nodes hydrogen-atom-nodes)
       (loop for child in children
             if (chem:element-is-hydrogen (element child))
