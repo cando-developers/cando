@@ -1000,7 +1000,10 @@ void Matrix::rightHandedRotationY(double a) {
 
 Matrix Matrix::flipXY() const {
   Matrix rotz;
-  rotz.rotationZ(180.0 * 0.0174533);
+  // Exact half-turn about Z: avoid angular error from a rounded degree-to-radian
+  // conversion (and residual sin(pi)) when constructing root joint frames.
+  rotz.at(0, 0) = -1.0;
+  rotz.at(1, 1) = -1.0;
   Matrix flipped = this->multiply3x3(rotz);
   return flipped;
 }
