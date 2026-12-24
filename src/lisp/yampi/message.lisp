@@ -15,25 +15,50 @@
 (defun message-clock ()
   (/ (get-internal-real-time) (float internal-time-units-per-second 1d0)))
 
+(defun ascii-frame-octets (text)
+  "Return identical UTF-8 octets for short ASCII strings, or NIL to defer."
+  (when (and (eq cffi:*default-foreign-encoding* :utf-8)
+             (<= (length text) 64))
+    (let ((bytes (make-array (length text) :element-type '(unsigned-byte 8))))
+      (dotimes (i (length text) bytes)
+        (let ((code (char-code (char text i))))
+          (when (> code 127) (return nil))
+          (setf (aref bytes i) code))))))
+
+(defun send-wire-frame (socket wire sndmore)
+  ;; ZMQ_SEND copies the frame during this call. Never retain the pointer.
+  ;; Other implementations may require CFFI:MAKE-SHAREABLE-BYTE-VECTOR.
+  #+(or clasp sbcl)
+  (when (typep wire '(simple-array (unsigned-byte 8) (*)))
+    (return-from send-wire-frame
+      (if (zerop (length wire))
+          (pzmq:send socket nil :sndmore sndmore)
+          (cffi:with-pointer-to-vector-data (ptr wire)
+            (pzmq:send socket ptr :len (length wire) :sndmore sndmore)))))
+  (pzmq:send socket wire :sndmore sndmore))
+
 (defun send-part (socket channel code position part &key sndmore)
   "Serialize and send a frame, optionally measuring wire conversion and send."
-  (if (not (message-metrics-enabled-p channel))
-      (pzmq:send socket (serialize channel position part) :sndmore sndmore)
-      (let* ((start (message-clock))
-             (serialized (serialize channel position part))
-             (serialized-at (message-clock))
-             (wire (if (stringp serialized)
-                       (babel:string-to-octets serialized :encoding cffi:*default-foreign-encoding*)
-                       serialized))
-             (converted-at (message-clock)))
-        (multiple-value-prog1 (pzmq:send socket wire :sndmore sndmore)
-          (report-message-metrics
-           channel (list :phase :send :code code :position position
-                         :chars (if (stringp serialized) (length serialized) 0)
-                         :bytes (if (typep wire 'sequence) (length wire) 0)
-                         :serialize-seconds (- serialized-at start)
-                         :convert-seconds (- converted-at serialized-at)
-                         :send-seconds (- (message-clock) converted-at)))))))
+  (let* ((measure (message-metrics-enabled-p channel))
+         (start (when measure (message-clock)))
+         (serialized (serialize channel position part))
+         (serialized-at (when measure (message-clock)))
+         (wire (if (stringp serialized)
+                   (or (ascii-frame-octets serialized)
+                       (if measure
+                           (babel:string-to-octets serialized :encoding cffi:*default-foreign-encoding*)
+                           serialized))
+                   serialized))
+         (converted-at (when measure (message-clock))))
+    (multiple-value-prog1 (send-wire-frame socket wire sndmore)
+      (when measure
+        (report-message-metrics
+         channel (list :phase :send :code code :position position
+                       :chars (if (stringp serialized) (length serialized) 0)
+                       :bytes (if (typep wire 'sequence) (length wire) 0)
+                       :serialize-seconds (- serialized-at start)
+                       :convert-seconds (- converted-at serialized-at)
+                       :send-seconds (- (message-clock) converted-at)))))))
 
 (defun more-parts-p (msg)
   (not (zerop (pzmq::%msg-more msg))))
