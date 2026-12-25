@@ -23,6 +23,7 @@
   (load-if-compiled-correctly "sys:extensions;cando;src;lisp;regression-tests;manipulator.lisp")
   (load-if-compiled-correctly "sys:extensions;cando;src;lisp;regression-tests;leap.lisp")
   (load-if-compiled-correctly "sys:extensions;cando;src;lisp;regression-tests;spanning-tree.lisp")
+  (load-if-compiled-correctly "sys:extensions;cando;src;lisp;regression-tests;smarts-rings.lisp")
   (load-if-compiled-correctly "sys:extensions;cando;src;lisp;regression-tests;pairwise-derivatives.lisp")
   (when rosetta-host-p
     (load-if-compiled-correctly "sys:extensions;cando;src;lisp;regression-tests;rosetta-nonbond.lisp")

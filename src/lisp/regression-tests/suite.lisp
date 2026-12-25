@@ -15,6 +15,7 @@
     "geometry.lisp"
     "leap.lisp"
     "spanning-tree.lisp"
+    "smarts-rings.lisp"
     "pairwise-derivatives.lisp"
     "rosetta-nonbond.lisp"
     "rosetta-elec.lisp"

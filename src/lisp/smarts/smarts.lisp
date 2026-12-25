@@ -61,7 +61,7 @@
                                                       atomic-number
                                                       (ring-bond-count nil
                                                                        ring-bond-count-supplied-p)
-                                                      ring-connectivity
+                                                      (ring-connectivity nil ring-connectivity-p)
                                                       (total-hydrogen-count nil 
                                                                             total-hydrogen-count-supplied-p)
                                                       implicit-hydrogen-count
@@ -109,12 +109,11 @@
       (if ring-bond-count
           (setf result (chem:create-sapring-membership-count ring-bond-count))
           (setf result (chem:make-atom-test-ring-membership))))
-    (when ring-connectivity
-      (setf result (chem:create-sapring-connectivity ring-connectivity)))
+    ;; Bare x and r test for membership. Explicit x0 and r0 test for its absence.
+    (when ring-connectivity-p
+      (setf result (chem:create-sapring-connectivity (or ring-connectivity -1))))
     (when smallest-ring-size-p
-      (unless smallest-ring-size
-        (setf smallest-ring-size 0))
-      (setf result (chem:create-sapring-size smallest-ring-size)))
+      (setf result (chem:create-sapring-size (or smallest-ring-size -1))))
     (when valence
       (setf result (chem:create-sapvalence valence)))
     (when degree

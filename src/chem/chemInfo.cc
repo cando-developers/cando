@@ -1439,11 +1439,21 @@ bool AtomTest_O::matches_Atom(Root_sp root, chem::Atom_sp atom) {
     if (this->_IntArg == atom->getIonization())
       goto SUCCESS;
     break;
-  case SAPRingConnectivity:
+  case SAPRingConnectivity: {
+    // x counts distinct incident ring bonds. Use the same predicate as @:
+    // a fused edge counts once, and a bridge between two rings counts zero.
+    int count = 0;
+    for (int i = 0; i < atom->numberOfBonds(); ++i) {
+      if (_matchBondTypesWithAtoms(SABSameRingBond, atom->bondedOrder(i), atom, atom->bondAtIndex(i)))
+        ++count;
+    }
+    if (this->_IntArg < 0 ? count > 0 : count == this->_IntArg)
+      goto SUCCESS;
+  } break;
   case SAPRingMembershipCount: {
     int count = 0;
     if (!_sym_STARcurrent_ringsSTAR->boundP()) {
-      SIMPLE_WARN("The SAPRingMembershipCount or SAPRingConnectivity test was attempted but chem:*current-rings* is not bound - so "
+      SIMPLE_WARN("The SAPRingMembershipCount test was attempted but chem:*current-rings* is not bound - so "
                   "it cannot work properly");
     } else {
       CI_LOG(if (chem__verbose(2)) core::clasp_write_string(fmt::format("SAPRingMembershipCount atom = {}\n", _rep_(atom))););
@@ -1466,15 +1476,20 @@ bool AtomTest_O::matches_Atom(Root_sp root, chem::Atom_sp atom) {
     if (!_sym_STARcurrent_ringsSTAR->boundP()) {
       SIMPLE_WARN("The SAPRingSize test was attempted but chem:*current-rings* is not bound - so it cannot work properly");
     } else {
-      CI_LOG(if (chem__verbose(2)) core::clasp_write_string(fmt::format("SAPRingSize _IntArg = {}\n", this->_IntArg)););
+      // rN uses the smallest perceived ring containing this atom.
+      // Zero is acyclic. A missing argument (r) means any ring.
+      int smallest = 0;
       core::List_sp rings = _sym_STARcurrent_ringsSTAR->symbolValue();
       for (auto ring_cur : rings) {
         core::T_sp ring = CONS_CAR(ring_cur);
-        if (ring.consp() && (core::cl__length(ring) == this->_IntArg) &&
-            gc::As_unsafe<core::Cons_sp>(ring)->memberEq(atom).notnilp()) {
-          goto SUCCESS;
+        if (ring.consp() && gc::As_unsafe<core::Cons_sp>(ring)->memberEq(atom).notnilp()) {
+          int size = core::cl__length(ring);
+          if (smallest == 0 || size < smallest)
+            smallest = size;
         }
       }
+      if (this->_IntArg < 0 ? smallest > 0 : smallest == this->_IntArg)
+        goto SUCCESS;
     }
     break;
   case SAPValence:
@@ -1620,7 +1635,8 @@ string AtomTest_O::asSmarts() const {
     ss << "R" << this->_IntArg;
     break;
   case SAPRingSize:
-    ss << "r" << this->_IntArg;
+    ss << "r";
+    if (this->_IntArg >= 0) ss << this->_IntArg;
     break;
   case SAPInRing:
     ss << "R";
@@ -1636,7 +1652,8 @@ string AtomTest_O::asSmarts() const {
     ss << "X" << this->_IntArg;
     break;
   case SAPRingConnectivity:
-    ss << "x" << this->_IntArg;
+    ss << "x";
+    if (this->_IntArg >= 0) ss << this->_IntArg;
     break;
   case SAPInBond:
     ss << "<SAPInBond/" << this->_NumArg << ">";

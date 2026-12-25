@@ -45,6 +45,7 @@ __END_DOC
 
 
 
+#include <algorithm>
 #include <clasp/core/foundation.h>
 #include <clasp/core/array.h>
 #include <clasp/core/lispStream.h>
@@ -766,10 +767,31 @@ void RingFinder_O::advanceRingSearch(uint stage, size_t numberOfEdges)
     RingFinderVertexSend sender(stage);
     this->_vertices->lowLevelMapHash(&sender);
   }
+  const size_t firstCandidate = this->_finalRings.size();
   {
     RingFinderVertexReceive receiver(stage, numberOfEdges );
     this->_vertices->lowLevelMapHash(&receiver);
   }
+  // Stage n discovers cycles of lengths 2n-1 and 2n. Selecting a basis
+  // during the hash-table traversal can admit a six-cycle before either
+  // of the two five-cycles that span it (e.g. norbornane). Process the
+  // new candidates shortest first, preserving discovery order for ties.
+  if (this->_finalRings.size() == firstCandidate) return;
+  std::vector<std::pair<size_t, size_t>> order;
+  std::vector<size_t> edges;
+  for (size_t i = firstCandidate; i < this->_finalRings.size(); ++i) {
+    edges.clear();
+    core::SimpleBitVector_getOnIndices(this->_finalRings[i]->beep(), edges);
+    order.emplace_back(edges.size(), i);
+  }
+  std::sort(order.begin(), order.end());
+  gctools::Vec0<PathMessage_sp> selected;
+  for (const auto& entry : order) {
+    PathMessage_sp ring = this->_finalRings[entry.second];
+    if (this->linearlyIndependentRing(ring)) selected.push_back(ring);
+  }
+  this->_finalRings.resize(firstCandidate, nil<PathMessage_O>());
+  for (auto ring : selected) this->_finalRings.push_back(ring);
 }
 
 
@@ -835,16 +857,8 @@ void RingFinder_O::addRing(PathMessage_sp ring, uint stage)
     ringList = this->_rings->gethash(hash,nil<core::T_O>());
     ringList = core::Cons_O::create(ring,ringList);
     this->_rings->setf_gethash(hash,ringList);
-    if ( this->linearlyIndependentRing(ring) ) {
-#ifdef DEBUG_RING_MESSAGE
-      core::clasp_write_string(fmt::format("addRing good ring push_back into ring list\n"));
-#endif
-	this->_finalRings.push_back(ring);
-    } else {
-#ifdef DEBUG_RING_MESSAGE
-      core::clasp_write_string(fmt::format("Failed linearlyIndependentRing test\n"));
-#endif
-    }
+    // Defer basis selection until all vertices have reported this stage.
+    this->_finalRings.push_back(ring);
 }
 
 
