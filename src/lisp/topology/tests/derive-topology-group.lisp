@@ -71,6 +71,21 @@
       ;; C1 is the central atom (third position) of this synthetic improper.
       :restraints ((:dihedral-restraints (CM H11 C1 H12 0.0 1.0 :improper)))
       :code original-code)
+    (destructuring-bind (left right)
+        (mapcar #'chem:find-topology (gethash 'dgt-chiral topology:*topology-groups*))
+      (let* ((a (topology:stereoisomer-atoms (topology:stereoisomer left)))
+             (b (topology:stereoisomer-atoms (topology:stereoisomer right)))
+             (original (topology:atom-charge (first a))))
+        (assert (and a (= (length a) (length b))))
+        (loop for x in a for y in b do
+          (assert (eq (topology:atom-name x) (topology:atom-name y)))
+          (assert (not (eq x y))))
+        (unwind-protect
+             (progn
+               (setf (topology:atom-charge (first a)) 0.25d0)
+               (assert (= 0.25d0 (topology:atom-charge (first a))))
+               (assert (zerop (topology:atom-charge (first b)))))
+          (setf (topology:atom-charge (first a)) original))))
     (topology:define-topology (dgt-simple dgt-side)
         ((CM C :plugs (:-side) :adjust topology:internal-planar-adjustment)
          (- H1) (- H2) - H3)

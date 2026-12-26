@@ -392,7 +392,7 @@ So if name is \"ALA\" and stereoisomer-index is 1 the name becomes ALA{CA/S}."
     (format stream "~a ~a" (constitution-atom obj) (stype obj))))
 
 
-(defun build-stereo-information (name stereocenter-info stereoisomer-atoms)
+(defun build-stereo-information (name stereocenter-info atom-initargs)
   "Build stereoinformation from the stereocenter-info and return it."
   (multiple-value-bind (variable-chiral-atoms fixed-chiral-info)
       (loop for info in stereocenter-info
@@ -412,8 +412,11 @@ So if name is \"ALA\" and stereoisomer-index is 1 the name becomes ALA{CA/S}."
         (terpri))
       (let ((stereoisomers
               (loop for stereoisomer-index below number-of-stereoisomers
-                    for stereoisomer = (build-stereoisomer name variable-chiral-atoms stereoisomer-index fixed-chiral-info stereoisomer-atoms)
-                    collect stereoisomer)))
+                    ;; Each stereoisomer owns its mutable atom records.
+                    for atoms = (loop for args in atom-initargs
+                                      collect (apply #'make-instance 'stereoisomer-atom args))
+                    collect (build-stereoisomer name variable-chiral-atoms
+                                                stereoisomer-index fixed-chiral-info atoms))))
         stereoisomers))))
 
 (defun maybe-parse-charge (property-list)
@@ -475,7 +478,7 @@ So if name is \"ALA\" and stereoisomer-index is 1 the name becomes ALA{CA/S}."
                     (setf (plug-bonds plug) (vector (elt (plug-bonds plug) 0))))
                    (t (error "Error in plug-bonds ~s" plug))))
                plugs)
-      (multiple-value-bind (stereocenter-info stereoisomer-atoms)
+      (multiple-value-bind (stereocenter-info atom-initargs)
           (loop with rev-stereocenter-info = nil
                 for index below (length constitution-atoms)
                 for constitution-atom = (elt constitution-atoms index)
@@ -485,11 +488,10 @@ So if name is \"ALA\" and stereoisomer-index is 1 the name becomes ALA{CA/S}."
                 for number-of-bonds = (+ (length (bonds constitution-atom)) (length plug-names))
                 for ca-element = (element constitution-atom)
                 ;;                                      do (format t "zxhc ~a~%" constitution-atom)
-                collect (make-instance 'stereoisomer-atom
-                                       :atom-name (atom-name constitution-atom)
-                                       :constitution-atom-index index
-                                       :atom-charge (maybe-parse-charge prop-list)
-                                       ) into stereoisomer-atoms
+                collect (list :atom-name (atom-name constitution-atom)
+                              :constitution-atom-index index
+                              :atom-charge (maybe-parse-charge prop-list))
+                  into atom-initargs
                 do (cond
                      ((and (eq ca-element :c) (= 4 number-of-bonds) stereochemistry-type)
                       (unless (member stereochemistry-type
@@ -507,9 +509,9 @@ So if name is \"ALA\" and stereoisomer-index is 1 the name becomes ALA{CA/S}."
                      (stereochemistry-type
                       (error "Do not specify stereochemistry-type ~s for ~a - it has only ~s bonds" stereochemistry-type constitution-atom number-of-bonds))
                      )
-                finally (return (values (nreverse rev-stereocenter-info) stereoisomer-atoms)))
+                finally (return (values (nreverse rev-stereocenter-info) atom-initargs)))
         ;; build stereochemistry here
-        (let ((stereo-information (build-stereo-information (name graph) stereocenter-info stereoisomer-atoms)))
+        (let ((stereo-information (build-stereo-information (name graph) stereocenter-info atom-initargs)))
           (values (make-instance 'constitution
                                  :name (name graph)
                                  :constitution-atoms constitution-atoms
