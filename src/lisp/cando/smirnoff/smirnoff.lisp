@@ -130,6 +130,52 @@ The chem:force-field-type-rules-merged generic function was used to organize the
               cached smirks-graph)))
     cached))
 
+(defun improper-atom-order (molecule)
+  "Use molecule order even if the energy function filters out some atoms."
+  (let ((order (make-hash-table :test #'eq)))
+    (chem:map-atoms nil (lambda (atom)
+                          (setf (gethash atom order) (hash-table-count order)))
+                    molecule)
+    order))
+
+(defun improper-site (order x a b c)
+  ;; X is fixed. Sort only the three neighbors of this particular site.
+  (cons x (sort (list a b c) #'< :key (lambda (atom) (gethash atom order)))))
+
+(defun map-improper-trefoil (fn keep x a b c)
+  "Call FN on the three center-first OpenFF torsions in one cyclic order."
+  (flet ((emit (i j k)
+           (when (or (eq keep t) (funcall keep x i j k))
+             (funcall fn x i j k))))
+    (emit a b c)
+    (emit b c a)
+    (emit c a b)))
+
+(defun assign-smirnoff-impropers (fields graph molecule energy at keep)
+  (let ((order (improper-atom-order molecule))
+        (winners (make-hash-table :test #'equal)))
+    ;; Preserve the existing order of fields and rules. Last match wins for
+    ;; the whole site, including when the later pattern is asymmetric.
+    (dolist (field (reverse fields))
+      (when (slot-boundp field 'improper-torsion-force)
+        (loop for term across (terms (improper-torsion-force field))
+              for pattern = (maybe-cached-smirnoff-term term)
+              do (dolist (hit (chem:boost-graph-vf2 pattern graph))
+                   (let ((site (improper-site order (aref hit 2) (aref hit 1)
+                                              (aref hit 3) (aref hit 4))))
+                     (setf (gethash site winners) term))))))
+    (maphash
+     (lambda (site term)
+       (destructuring-bind (x a b c) site
+         (map-improper-trefoil
+          (lambda (center i j k)
+            (dolist (part (parts term))
+              (chem:add-dihedral-term energy at center i j k
+                                      (phase-angle part) nil
+                                      (/ (k part) (idivf part)) (periodicity part))))
+          keep x a b c)))
+     winners)))
+
 (defvar *enable-kekulized-bond-matching* t)
 (defmethod chem:generate-molecule-energy-function-tables (energy-function molecule (combined-smirnoff-force-field combined-smirnoff-force-field) keep-interaction-factory group)
   (when keep-interaction-factory
@@ -145,7 +191,6 @@ The chem:force-field-type-rules-merged generic function was used to organize the
             (bonds (bonds-hash-table molecule))
             (angles (make-hash-table :test #'equal))
             (ptors (make-hash-table :test #'equal))
-            (itors (make-hash-table :test #'equal))
             (*print-pretty* nil))
         (let ((keep-interaction-stretch-test (or (eq keep-interaction-factory t)
                                                  (funcall keep-interaction-factory (load-time-value (find-class 'chem:energy-stretch))))))
@@ -320,36 +365,7 @@ The chem:force-field-type-rules-merged generic function was used to organize the
                                      :report "skip this missing parameter and continue"
                                      nil))))))
                        ptors)
-              (loop for force-field in (reverse (chem:force-fields-as-list combined-smirnoff-force-field))
-                    for improper-torsion-force = (if (slot-boundp force-field 'improper-torsion-force)
-                                                     (improper-torsion-force force-field)
-                                                     nil)
-                    do (when improper-torsion-force
-                         (loop for term across (terms improper-torsion-force)
-                               for smirks-graph = (maybe-cached-smirnoff-term term)
-                               for hits = (chem:boost-graph-vf2 smirks-graph molecule-graph)
-                               do (loop for hit in hits
-                                        for a1 = (aref hit 1)
-                                        for a2 = (aref hit 2)
-                                        for a3 = (aref hit 3)
-                                        for a4 = (aref hit 4)
-                                        for key1234 = (list a1 a2 a3 a4)
-                                        ;; The vf2 algorithm will find the angle in both directions
-                                        ;; one of them will match - so we won't worry about the other one
-                                        do (push term (gethash key1234 itors))))))
-              (maphash (lambda (key terms)
-                         (let* ((a1 (first key))
-                                (a2 (second key))
-                                (a3 (third key))
-                                (a4 (fourth key))
-                                (term (first terms)))
-                           (when (or (eq keep-interaction-dihedral-test t)
-                                     (funcall keep-interaction-dihedral-test a1 a2 a3 a4))
-                             (loop for part in (parts term)
-                                   for phase = (phase-angle part)
-                                   for periodicity = (periodicity part)
-                                   for k = (k part)
-                                   for idivf = (idivf part)
-                                   for v = (/ k idivf)
-                                   do (chem:add-dihedral-term dihedral-energy atom-table a1 a2 a3 a4 phase nil v periodicity)))))
-                       itors))))))))
+              (assign-smirnoff-impropers
+               (chem:force-fields-as-list combined-smirnoff-force-field)
+               molecule-graph molecule dihedral-energy atom-table
+               keep-interaction-dihedral-test))))))))

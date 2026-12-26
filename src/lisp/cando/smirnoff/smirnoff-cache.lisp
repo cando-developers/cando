@@ -146,6 +146,17 @@ structurally."))
                  ((key-part< pb pa) (return nil)))
         finally (return nil)))
 
+(defun improper-term-phase (dihedral index)
+  "Recover the phase used by the evaluator. The walker's stored angle may
+be single precision even when the sine and cosine are double precision."
+  (multiple-value-bind (cosine sine)
+      (chem:safe-amber-energy-dihedral-term dihedral index)
+    (atan sine cosine)))
+
+(defun improper-cache-key (center a b c)
+  ;; One cache entry per site. The three emitted terms share this key.
+  (cons center (sort (list a b c) #'key-part<)))
+
 (defun canonicalize-key (parts)
   "Return PARTS in canonical order: the lexicographically smaller of PARTS and its
   reverse, so the first key part is <= the last.  The common 2- and 3-part keys (bonds,
@@ -333,12 +344,15 @@ Provide an existing cache or NIL if you don't have one yet."
                 (chem:walk-dihedral-terms
                  dihedral
                  (lambda (index a1 a2 a3 a4 i1 i2 i3 i4 v n phase proper)
-                   (declare (ignore index i1 i2 i3 i4))
+                   (declare (ignore i1 i2 i3 i4))
                    (when (minep a1 a2 a3 a4)
                      (let* ((physical-key (list proper a1 a2 a3 a4))
                             (cache-key
-                              (canonicalize-key
-                               (list (part a1) (part a2) (part a3) (part a4))))
+                              (if proper
+                                  (canonicalize-key
+                                   (list (part a1) (part a2) (part a3) (part a4)))
+                                  (improper-cache-key (part a1) (part a2)
+                                                      (part a3) (part a4))))
                             (entry (gethash physical-key physical-torsions))
                             (parameters
                               (or (cdr entry)
@@ -347,10 +361,15 @@ Provide an existing cache or NIL if you don't have one yet."
                        (when (and entry (not (equal cache-key (car entry))))
                          (error "One physical torsion produced two cache keys: ~s and ~s"
                                 (car entry) cache-key))
-                       (add-fourier-term
-                        parameters
-                        (make-instance 'fourier-term
-                                       :v v :periodicity n :phase-rad phase))
+                       (let ((fc (make-instance 'fourier-term
+                                                :v v :periodicity n
+                                                :phase-rad (if proper phase
+                                                               (improper-term-phase dihedral index)))))
+                         ;; The physical key still identifies one ordered tuple.
+                         ;; Preserve repeated components within that tuple.
+                         (if proper
+                             (add-fourier-term parameters fc)
+                             (push fc (fourier-terms parameters))))
                        (setf (gethash physical-key physical-torsions)
                              (cons cache-key parameters))))))
                 (maphash
@@ -668,17 +687,25 @@ ATOMS contains the missing atom or both atoms of the missing bond; ATOM is its f
                                do (chem:add-dihedral-term dihedral at a1 a2 a3 a4
                                                           (phase-rad fc) t (v fc) (periodicity fc)))))))
            molecule)
-          (chem:map-impropers
-           nil
-           (lambda (a1 a2 a3 a4)
-             (when (or (eq dihedral-test t) (funcall dihedral-test a1 a2 a3 a4))
-               (let ((p (gethash (canonicalize-key (list (atom-cache-key a1) (atom-cache-key a2)
-                                                         (atom-cache-key a3) (atom-cache-key a4)))
-                                 (improper-table cache))))
-                 (when p (loop for fc in (fourier-terms p)
-                               do (chem:add-dihedral-term dihedral at a1 a2 a3 a4
-                                                          (phase-rad fc) nil (v fc) (periodicity fc)))))))
-           molecule))))))
+          (let ((order (improper-atom-order molecule)))
+            (chem:map-impropers
+             nil
+             (lambda (a b x c)
+               ;; LOOP supplies the center third and all six neighbor orders.
+               ;; Visit once per set of three distinct neighbors.
+               (when (< (gethash a order) (gethash b order) (gethash c order))
+                 (let* ((key (improper-cache-key (atom-cache-key x) (atom-cache-key a)
+                                                 (atom-cache-key b) (atom-cache-key c)))
+                        (p (gethash key (improper-table cache))))
+                   (when p
+                     (map-improper-trefoil
+                      (lambda (center i j k)
+                        (dolist (fc (fourier-terms p))
+                          ;; V is already divided by IDIVF during assignment.
+                          (chem:add-dihedral-term dihedral at center i j k
+                                                  (phase-rad fc) nil (v fc) (periodicity fc))))
+                      dihedral-test x a b c)))))
+             molecule)))))))
 
 
 ;;; --- harvest after a miss: fill tables + record the signature -------------

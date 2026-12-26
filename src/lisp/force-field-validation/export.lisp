@@ -26,7 +26,7 @@
 
 (defun map-rule-hits (fn mol fields)
   ;; Bonded energy tables discard IDs. Replay the matcher in load order,
-  ;; keeping ordered improper tuples distinct. Never infer a numerical term
+  ;; retaining every raw matched tuple. Never infer a numerical term
   ;; from this replay.
   (chem:with-perception (mol :smirnoff)
     (let ((chem:*smirks-kekulized-bond-matching* smirnoff::*enable-kekulized-bond-matching*)
@@ -48,12 +48,16 @@
 (defun matching-rules (mol kind atoms &key (force-field :smirnoff))
   "Return bonded (ID SMIRKS) matches in precedence order. Last wins.
 Use a list of atom objects and :angles, :bonds, :propertorsions or :impropertorsions."
+  ;; This API takes tagged order (center second) for impropers.
   (let ((matches nil))
     (map-rule-hits
      (lambda (class term hit)
        (when (and (string-equal class kind)
-                  (or (equal atoms hit)
-                      (and (not (string= class "ImproperTorsions")) (equal atoms (reverse hit)))))
+                  (if (string= class "ImproperTorsions")
+                      (and (eq (second atoms) (second hit))
+                           (subsetp atoms hit :test #'eq)
+                           (subsetp hit atoms :test #'eq))
+                      (or (equal atoms hit) (equal atoms (reverse hit)))))
          (pushnew (list (smirnoff::id term) (smirnoff::smirks term)) matches :test #'equal)))
      mol (fields force-field))
     (nreverse matches)))
@@ -70,7 +74,7 @@ Use a list of atom objects and :angles, :bonds, :propertorsions or :impropertors
         (loop for term across (smirnoff::terms (smirnoff::vdw-force field))
               do (setf (gethash (smirnoff::ttype term) vdw) term))))
     (flet ((idx (a) (or (gethash a ids) (error "Unmapped atom ~s" a))))
-      (format out "{\"schema\":1,\"trainer\":")
+      (format out "{\"schema\":1,\"improper_precedence\":\"site\",\"trainer\":")
       (write-field context out)
       (format out ",\"charge_source\":")
       (write-field charge-source out)
@@ -120,10 +124,12 @@ Use a list of atom objects and :angles, :bonds, :propertorsions or :impropertors
       (chem:walk-dihedral-terms
        (chem:get-dihedral-component ef)
        (lambda (n a b c d i j k l v periodicity phase-radians proper)
-         (declare (ignore n i j k l))
-         (record out (if proper "ProperTorsions" "ImproperTorsions")
-                        (idx a) (idx b) (idx c) (idx d)
-                        periodicity (* phase-radians (/ 180d0 pi)) v)))
+         (declare (ignore i j k l))
+         (let ((phase (if proper phase-radians
+                          (smirnoff::improper-term-phase (chem:get-dihedral-component ef) n))))
+           (record out (if proper "ProperTorsions" "ImproperTorsions")
+                   (idx a) (idx b) (idx c) (idx d)
+                   periodicity (* phase (/ 180d0 pi)) v))))
       ;; make-training-assembler uses explicit nonbond pairs. Store the
       ;; actual 12-6 coefficients and both atom identities for verification.
       ;; EXTRACT-VECTORS-AS-ALIST omits the separate 1-4 vector.

@@ -27,8 +27,8 @@ from openff_reference import (
 
 
 def improper_site(ids, neighbors):
-    # The uncached matcher puts the center second, the cached path may put it
-    # third. Infer from connectivity, retaining the actual tuple for comparison.
+    # Infer the center from connectivity for both legacy and center-first
+    # energy terms. Retain the actual tuple for comparison.
     centers = [i for i in ids if set(ids) - {i} <= neighbors[i]]
     if len(centers) != 1:
         raise ValueError(f"Ambiguous improper center {ids}")
@@ -61,7 +61,9 @@ def read_export(path):
         elif kind == "RULE":
             handler, code, smirks, *ids = fields
             key = handler, site(handler, ids)
-            order = tuple(ids) if handler == IMPROPER else key[1]
+            # Older exports resolved precedence separately per ordered hit.
+            per_order = handler == IMPROPER and raw.get("improper_precedence") != "site"
+            order = tuple(ids) if per_order else key[1]
             trace = rules[key].setdefault(order, [])
             if not trace or trace[-1] != (code, smirks):
                 trace.append((code, smirks))

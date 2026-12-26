@@ -87,6 +87,48 @@
            (if proper-p (incf proper e) (incf improper e))))))
     (values proper improper)))
 
+#+tests
+(test-true smirnoff-improper-divisors
+  (and (= 3 (smirnoff::improper-divisor "auto" 1))
+       (= 5 (smirnoff::improper-divisor nil 5))
+       (< (abs (- 2d0 (smirnoff::improper-divisor "2.0" 3))) 1d-14)))
+
+(defun cc-check-improper-trefoils (ef)
+  ;; The fixture has one Fourier component per site and k in {1, 1.1, 10.5}.
+  ;; Check both passes independently so a shared ordering bug cannot cancel.
+  (let ((neighbors (make-hash-table :test #'eq))
+        (terms (make-hash-table :test #'equal)))
+    (chem:map-bonds nil (lambda (a b order bond)
+                          (declare (ignore order bond))
+                          (push b (gethash a neighbors))
+                          (push a (gethash b neighbors)))
+                    *cc-mol*)
+    (chem:walk-dihedral-terms
+     (chem:energy-function/get-dihedral-component ef)
+     (lambda (index x a b c ix ia ib ic v n phase proper)
+       (declare (ignore ix ia ib ic phase))
+       (unless proper
+         ;; All fixture impropers are 180 degrees. A round-trip through a
+         ;; single-float phase would introduce a spurious sine near 9e-8.
+         (multiple-value-bind (cosine sine)
+             (chem:safe-amber-energy-dihedral-term
+              (chem:energy-function/get-dihedral-component ef) index)
+           (assert (and (< (abs (+ cosine 1d0)) 1d-12)
+                        (< (abs sine) 1d-12))))
+         (assert (subsetp (list a b c) (gethash x neighbors)))
+         (assert (= n 2))
+         (assert (some (lambda (k) (< (abs (- (* 3 v) k)) 1d-6))
+                       '(1d0 1.1d0 10.5d0)))
+         (let ((key (list x a b c)))
+           (assert (null (gethash key terms)))
+           (setf (gethash key terms) v)))))
+    (assert (plusp (hash-table-count terms)))
+    (maphash (lambda (key v)
+               (destructuring-bind (x a b c) key
+                 (assert (= v (gethash (list x b c a) terms)))
+                 (assert (null (gethash (list x a c b) terms)))))
+             terms)))
+
 ;; Parameterize + evaluate.  Returns four values:
 ;;   total-energy, component-ht (class-name -> energy), proper-dih, improper-dih
 (defun cc-energy ()
@@ -94,6 +136,7 @@
     (let* ((ef  (chem:make-energy-function :matter *cc-agg*))
            (pos (chem:make-nvector (chem:get-nvector-size ef)))
            (ht  (make-hash-table)))
+      (cc-check-improper-trefoils ef)
       (chem:load-coordinates-into-vector ef pos)
       (let ((total (chem:evaluate-energy ef pos)))
         (loop for comp in (chem:all-components ef)

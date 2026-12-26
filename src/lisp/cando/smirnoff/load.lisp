@@ -183,7 +183,16 @@ which is what keeps the (atom-name . constitution-context) -> vdw-type cache val
                                   :angle angle)))
         (vector-push-extend term (terms (angles-force *smirnoff*)))))))
 
-(defun parse-torsion (node torsion-class-name attributes)
+(defun improper-divisor (text default)
+  ;; An explicit component value overrides the section default.
+  (cond ((null text) default)
+        ((string-equal text "auto") 3.0d0)
+        (t (let ((value (fortran:parse-vecreal text)))
+             (unless (plusp value)
+               (error "Invalid SMIRNOFF improper divisor ~s" text))
+             value))))
+
+(defun parse-torsion (node torsion-class-name attributes &optional (default-idivf 1.0d0))
   (let* ((smirks (gethash "smirks" attributes))
          (id (gethash "id" attributes))
          (term (make-instance torsion-class-name
@@ -195,9 +204,10 @@ which is what keeps the (atom-name . constitution-context) -> vdw-type cache val
             for k-str = (gethash k-name attributes)
             if k-str
               do (let ((idivf (let ((idivf-str (gethash (format nil "idivf~a" index) attributes)))
-                                (if idivf-str
-                                    (fortran:parse-vecreal idivf-str)
-                                    1.0d0)))
+                                (cond ((eq torsion-class-name 'improper-term)
+                                       (improper-divisor idivf-str default-idivf))
+                                      (idivf-str (fortran:parse-vecreal idivf-str))
+                                      (t 1.0d0))))
                        (k (canonical-kcal/mol (parse-quantity k-str)))
                        (periodicity
                          (parse-integer (gethash (format nil "periodicity~a" index) attributes)))
@@ -215,15 +225,18 @@ which is what keeps the (atom-name . constitution-context) -> vdw-type cache val
     term))
 
 (defun parse-torsion-force (root name term-name force-name)
-  (let* (#+(or)(attrs (plump:attributes root))
-           (force (make-instance force-name)))
+  (let ((default-idivf
+          (if (eq term-name 'improper-term)
+              (improper-divisor (gethash "default_idivf" (plump:attributes root)) 3.0d0)
+              1.0d0))
+        (force (make-instance force-name)))
       (loop for node across (plump:children root)
             when (typep node 'plump:element)
               do (let ((tag (plump:tag-name node)))
                    (cond
                      ((string= tag name)
                       (vector-push-extend
-                       (parse-torsion node term-name (plump:attributes node))
+                       (parse-torsion node term-name (plump:attributes node) default-idivf)
                        (terms force)))
                      (t (error "Illegal tag ~a" tag)))))
       force))
