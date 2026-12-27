@@ -178,7 +178,7 @@ void UnitsExposer_O::expose(core::LispPtr lisp, WhatToExpose what) const {
     DEFDIM(amperes, 1.0, "A", currentAmpere, 1);
     NamedUnit_sp unit_coulomb = NamedUnit_O::create(_sym_coulomb, "coulomb", "C");
     unit_coulomb->incorporateUnit(unit_amperes, 1.0, 1);
-    unit_coulomb->incorporateUnit(unit_seconds, 1.0, -1);
+    unit_coulomb->incorporateUnit(unit_seconds, 1.0, 1);
     _sym_coulomb->exportYourself()->defparameter(unit_coulomb);
 
     NamedUnit_sp unit_elementaryCharge =
