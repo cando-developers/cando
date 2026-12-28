@@ -55,6 +55,46 @@
       (assert (null (aref stubs 1)))))
   (format t "Explicit sibling build-order tests passed.~%"))
 
+(defun test-monomer-context-atoms (top)
+  (let* ((sa (first (chem:stereoisomer-atoms top)))
+         (name (topology:atom-name sa))
+         (original (topology:atom-charge sa))
+         (had-lk-type (slot-boundp sa 'topology:lk-solvation-atom-type))
+         (fallback (and had-lk-type (topology:lk-solvation-atom-type sa))))
+    (labels ((context (type)
+               (topology:make-monomer-context-atoms
+                top (lambda (n) (when (eq n name) type))))
+             (build (records)
+               (topology::build-residue-for-monomer-name
+                top (topology:name top) :monomer-context-atoms records))
+             (check (records expected)
+               (let ((atom (chem:atom-with-name (build records) name)))
+                 (assert (= -0.375d0 (chem:get-charge atom)))
+                 (assert (eq expected (chem:matter-get-property-or-default
+                                       atom :lk-solvation-atom-type nil))))))
+      (unwind-protect
+           (let* ((a (context :A))
+                  (b (context :B))
+                  (v (topology:monomer-context-atom-vector a))
+                  (record (aref v (topology:constitution-atom-index sa))))
+             (assert (typep record 'topology:monomer-context-atom))
+             (assert (eq name (topology:atom-name record)))
+             (assert (eq :A (topology:lk-solvation-type record)))
+             ;; Charges arrive after LK registration in a synthesis worker.
+             (setf (topology:atom-charge sa) -0.375d0)
+             (check a :A)
+             (check b :B)
+             (check nil :B)
+             (assert (expect-error
+                      (lambda () (build (make-instance 'topology:monomer-context-atoms
+                                                       :atoms #())))))
+             (rotatef (aref v 0) (aref v 1))
+             (assert (expect-error (lambda () (build a)))))
+        (setf (topology:atom-charge sa) original)
+        (if had-lk-type
+            (setf (topology:lk-solvation-atom-type sa) fallback)
+            (slot-makunbound sa 'topology:lk-solvation-atom-type))))))
+
 (defun run-tests ()
   "Exercise derivation in a private group registry with synthetic chemistry."
   (test-explicit-build-order)
@@ -90,6 +130,7 @@
         ((CM C :plugs (:-side) :adjust topology:internal-planar-adjustment)
          (- H1) (- H2) - H3)
       :dihedrals ((:CM :chi0)))
+    (test-monomer-context-atoms (chem:find-topology 'dgt-simple))
     (let* ((source-names (copy-list (gethash 'dgt-side topology:*topology-groups*)))
            (sources (mapcar #'chem:find-topology source-names))
            (source-groups

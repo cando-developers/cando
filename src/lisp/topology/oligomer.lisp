@@ -3,18 +3,23 @@
 (defun safe-atom-with-name (residue name)
   (chem:atom-with-name residue name))
 
-(defun build-residue-for-monomer-name (topology monomer-name &key atom-info)
+(defun build-residue-for-monomer-name (topology monomer-name &key monomer-context-atoms)
   (let* ((residue (chem:make-residue monomer-name))
          (constitution (topology:constitution topology))
          (constitution-atoms (topology:constitution-atoms constitution))
-         (stereoisomer-atoms (or atom-info
-                                 (topology:stereoisomer-atoms (topology:stereoisomer topology))))
+         (stereoisomer-atoms (topology:stereoisomer-atoms (topology:stereoisomer topology)))
+         (context-atoms (when monomer-context-atoms
+                          (monomer-context-atom-vector monomer-context-atoms)))
          (atoms (make-array (length constitution-atoms)))
          (named-atoms (make-hash-table)))
+    (when (and context-atoms (/= (length context-atoms) (length constitution-atoms)))
+      (error "Expected ~d context atoms for ~s, got ~d"
+             (length constitution-atoms) monomer-name (length context-atoms)))
     ;; Add atoms to the residue
     (loop for index below (length constitution-atoms)
           for constitution-atom = (elt constitution-atoms index)
           for stereoisomer-atom = (elt stereoisomer-atoms index)
+          for context-atom = (and context-atoms (aref context-atoms index))
           for atm-name = (topology:atom-name constitution-atom)
           for atm-element = (topology:element constitution-atom)
           for atm-aromatic = (getf (properties constitution-atom) :aromatic)
@@ -24,8 +29,16 @@
           for atm-charge = (if (slot-boundp stereoisomer-atom 'topology:atom-charge)
                                (topology:atom-charge stereoisomer-atom)
                                0.0)
-          for atm-lk-solvation-type = (when (slot-boundp stereoisomer-atom 'topology:lk-solvation-atom-type)
-                                        (topology:lk-solvation-atom-type stereoisomer-atom))
+          for atm-lk-solvation-type =
+            (cond (context-atoms
+                   (unless (and (eq atm-name (atom-name stereoisomer-atom))
+                                (eq atm-name (atom-name context-atom)))
+                     (error "Atom mismatch in ~s at index ~d: ~s, ~s, ~s"
+                            monomer-name index atm-name
+                            (atom-name stereoisomer-atom) (atom-name context-atom)))
+                   (lk-solvation-type context-atom))
+                  ((slot-boundp stereoisomer-atom 'topology:lk-solvation-atom-type)
+                   (topology:lk-solvation-atom-type stereoisomer-atom)))
           do (chem:atom/set-atom-type atm atm-type)
           do (chem:atom/set-charge atm atm-charge)
           do (chem:matter/set-property atm :lk-solvation-atom-type atm-lk-solvation-type)
@@ -220,10 +233,10 @@
                          (unless (typep next-top 'topology:topology)
                            (error "Unexpected object - expected a topology - got ~s" next-top))
                          next-top)))
-         (atom-info (and context-info
-                         (topology:foldamer-monomer-context-info-atom-info context-info)))
+         (context-atoms (and context-info (monomer-context-atoms context-info)))
          (stereoisomer-name (current-stereoisomer-name next-monomer oligomer))
-         (residue (build-residue-for-monomer-name topology stereoisomer-name :atom-info atom-info)))
+         (residue (build-residue-for-monomer-name topology stereoisomer-name
+                                                   :monomer-context-atoms context-atoms)))
     (when (source-file-sequence-number next-monomer)
       (chem:set-file-sequence-number residue (source-file-sequence-number next-monomer)))
     (setf (gethash next-monomer monomers-to-residues) residue

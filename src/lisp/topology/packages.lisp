@@ -713,7 +713,11 @@
    #:foldamer-monomer-context-info
    #:foldamer-monomer-context-info-foldamer
    #:foldamer-monomer-context-info-monomer-context
-   #:foldamer-monomer-context-info-atom-info
+   #:monomer-context-atom
+   #:monomer-context-atoms
+   #:monomer-context-atom-vector
+   #:make-monomer-context-atoms
+   #:lk-solvation-type
    #:lk-solvation-atom-type
    #:foldamer-monomer-context-info-topology
    #:copy-rotamer-shape

@@ -70,11 +70,20 @@
             (error "Could not find foldamer ~a" foldamer)
             nil))))
 
+(defclass monomer-context-atom (cando.serialize:serializable)
+  ((atom-name :initarg :atom-name :reader atom-name)
+   (lk-solvation-type :initarg :lk-solvation-type :accessor lk-solvation-type)))
+
+(defclass monomer-context-atoms (cando.serialize:serializable)
+  ((atoms :initarg :atoms :type simple-vector :reader monomer-context-atom-vector
+          :documentation "Monomer context atoms indexed by constitution atom index.")))
+
 (defclass foldamer-monomer-context-info (cando.serialize:serializable)
   ((foldamer :initarg :foldamer :reader foldamer-monomer-context-info-foldamer)
    (monomer-context :initarg :monomer-context :reader foldamer-monomer-context-info-monomer-context)
    (topology :initarg :topology :reader foldamer-monomer-context-info-topology)
-   (atom-info :initarg :atom-info :reader foldamer-monomer-context-info-atom-info)))
+   (monomer-context-atoms :initarg :monomer-context-atoms
+                          :type monomer-context-atoms :reader monomer-context-atoms)))
 
 (defmethod print-object ((obj foldamer-monomer-context-info) stream)
   (print-unreadable-object (obj stream :type t)
@@ -165,6 +174,20 @@
                     :documentation "Pairs of plug-atom names and formula-cap names; metadata only.")
    ))
 
+
+(defun make-monomer-context-atoms (topology lookup-lk-type)
+  "Build a named record for each atom in this monomer context."
+  (let* ((sas (stereoisomer-atoms (stereoisomer topology)))
+         (atoms (make-array (length sas))))
+    (loop for sa in sas
+          for name = (atom-name sa)
+          for lk = (funcall lookup-lk-type name)
+          do (setf (aref atoms (constitution-atom-index sa))
+                   (make-instance 'monomer-context-atom
+                                  :atom-name name :lk-solvation-type lk))
+             ;; Blueprint slot construction has no monomer context.
+             (when lk (setf (lk-solvation-atom-type sa) lk)))
+    (make-instance 'monomer-context-atoms :atoms atoms)))
 
 (defgeneric add-plug (topology plug-name plug))
 

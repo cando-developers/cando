@@ -86,7 +86,7 @@ in backtraces and in the LOCUS-TO-OLIGOMER-SHAPE map."
                                :initarg :piece-constitution-context
                                :reader piece-constitution-context)
    (piece-topology    :initarg :piece-topology  :reader piece-topology)
-   (piece-atom-info   :initarg :piece-atom-info :reader piece-atom-info)
+   (piece-context-atoms :initarg :piece-context-atoms :reader piece-context-atoms)
    ;; The monomer this piece stands in for, in the COMPLEX-ASSEMBLER's oligomer-space -
    ;; NOT the fresh one-monomer monomer that make-one-monomer-oligomer created.
    ;; ADD-SINGLE-SCAN-ENERGY keys MONOMER-TO-LOCUS by EQ on this object, so passing it
@@ -229,7 +229,7 @@ in backtraces and in the LOCUS-TO-OLIGOMER-SHAPE map."
 
 (defun make-piece-oligomer-shape (template-space locus one-monomer-name
                                   monomer-context monomer-index rotamer-index rotamer-internals
-                                  piece-topology piece-atom-info
+                                  piece-topology piece-context-atoms
                                   piece-constitution-context anchor-i3xs
                                   original-monomer
                                   &key orig-mol-index orig-res-index orig-monomer-index)
@@ -245,7 +245,7 @@ in backtraces and in the LOCUS-TO-OLIGOMER-SHAPE map."
                                     :rotamer-internals rotamer-internals
                                     :piece-constitution-context piece-constitution-context
                                     :piece-topology    piece-topology
-                                    :piece-atom-info   piece-atom-info
+                                    :piece-context-atoms piece-context-atoms
                                     :original-monomer  original-monomer)))
     (multiple-value-bind (one-oligomer one-monomer)
         (make-one-monomer-oligomer template-space one-monomer-name
@@ -344,8 +344,8 @@ Returns the number of pieces collected."
                                    (piece-topology (if context-info
                                                        (foldamer-monomer-context-info-topology context-info)
                                                        (monomer-topology monomer mutant-oligomer)))
-                                   (piece-atom-info (and context-info
-                                                         (foldamer-monomer-context-info-atom-info context-info)))
+                                   (piece-context-atoms
+                                     (and context-info (monomer-context-atoms context-info)))
                                    (allowed (allowed-rotamers-for-piece piece-monomer-context shape-key
                                                                         rotamers-db one-monomer-name)))
                               (when verbose
@@ -358,7 +358,7 @@ Returns the number of pieces collected."
                                                                       piece-monomer-context
                                                                       monomer-index rotamer-index
                                                                       rotamer-internals
-                                                                      piece-topology piece-atom-info
+                                                                      piece-topology piece-context-atoms
                                                                       piece-constitution-context anchor-i3xs
                                                                       monomer
                                                                       :orig-mol-index orig-mol-index
@@ -389,8 +389,9 @@ Returns the number of pieces collected."
             for one-monomer = (monomer info)
             for one-name    = (first (monomers one-monomer))
             for foldamer    = (foldamer (oligomer-space (oligomer piece-shape-olig)))
-            do (let ((residue  (build-residue-for-monomer-name (piece-topology piece-shape) one-name
-                                                               :atom-info (piece-atom-info piece-shape)))
+            do (let ((residue (build-residue-for-monomer-name
+                               (piece-topology piece-shape) one-name
+                               :monomer-context-atoms (piece-context-atoms piece-shape)))
                      (molecule (chem:make-molecule (intern (name piece-shape-olig) :keyword))))
                  (chem:setf-force-field-name molecule (oligomer-force-field-name foldamer))
                  (chem:add-matter molecule residue)
