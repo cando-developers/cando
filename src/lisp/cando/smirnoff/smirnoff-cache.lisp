@@ -42,6 +42,10 @@
    (t0 :initarg :t0 :reader t0 :documentation "Equilibrium angle (radians)."))
   (:documentation "Force-field parameters for an angle interaction."))
 
+(defclass linear-angle-parameters ()
+  ((kt :initarg :kt :reader kt))
+  (:documentation "Coefficient of the linear bend k*(1+cos(theta)), in Cando energy units."))
+
 (defclass fourier-term ()
   ((v           :initarg :v           :reader v           :documentation "Barrier amplitude.")
    (periodicity :initarg :periodicity :reader periodicity :documentation "Periodicity / multiplicity n.")
@@ -61,13 +65,9 @@
 
 (defclass nonbond-parameters ()
   ((vdw-type :initarg :vdw-type :reader vdw-type
-             :documentation "The vdw/nonbond atom-type symbol assigned by ASSIGN-FORCE-FIELD-TYPES.")
-   (charge   :initarg :charge   :reader charge
-             :documentation "The partial atomic charge in elementary-charge units, read from the atom."))
-  (:documentation "Cached nonbonded parameters for a single atom: its vdw atom type (which
-indexes the ffnonbond-db for radius/epsilon at energy-evaluation time) and its partial charge.
-Keyed by one (atom-name . constitution-context) part rather than a tuple, since nonbond
-interactions are per-atom."))
+             :documentation "The vdw/nonbond atom-type symbol assigned by ASSIGN-FORCE-FIELD-TYPES."))
+  (:documentation "The vdW type shared by atoms with the same cache key.
+Each atom supplies its own partial charge when Cando builds the energy function."))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The cache - four hash-tables, one per interaction type
@@ -103,11 +103,10 @@ interactions are per-atom."))
   (:documentation
    "A cache of SMIRNOFF force-field parameters.  The four bonded hash-tables
 map a canonically ordered key - a list of (atom-name . constitution-context)
-conses - to a parameter object (BOND-PARAMETERS / ANGLE-PARAMETERS /
+conses - to a parameter object (BOND-PARAMETERS / ANGLE-PARAMETERS / LINEAR-ANGLE-PARAMETERS /
 DIHEDRAL-PARAMETERS / IMPROPER-PARAMETERS).  The NONBOND-TABLE maps a single
-(atom-name . constitution-context) part to a NONBOND-PARAMETERS (vdw type +
-charge).  All tables use an EQUAL test so the cons/list keys compare
-structurally."))
+(atom-name . constitution-context) part to a NONBOND-PARAMETERS entry holding
+the vdW type.  All tables use EQUAL to compare keys structurally."))
 
 (defmacro with-parameter-cache-locked ((cache) &body body)
   "Execute BODY while holding CACHE's recursive lock."
@@ -216,13 +215,15 @@ Returns TORSION-PARAMETERS."
      (and (typep b 'angle-parameters)
           (= (kt a) (kt b))
           (= (t0 a) (t0 b))))
+    (linear-angle-parameters
+     (and (typep b 'linear-angle-parameters)
+          (= (kt a) (kt b))))
     (torsion-parameters
      (and (typep b (class-name (class-of a)))
           (torsion-parameters-equal a b)))
     (nonbond-parameters
      (and (typep b 'nonbond-parameters)
-          (equal (vdw-type a) (vdw-type b))
-          (= (charge a) (charge b))))
+          (equal (vdw-type a) (vdw-type b))))
     (t (equalp a b))))
 
 (defun parameter-entry-description (entry)
@@ -231,6 +232,8 @@ Returns TORSION-PARAMETERS."
      (list :kb (kb entry) :r0 (r0 entry)))
     (angle-parameters
      (list :kt (kt entry) :t0 (t0 entry)))
+    (linear-angle-parameters
+     (list :linear-kt (kt entry)))
     (torsion-parameters
      (sort (mapcar (lambda (term)
                      (list :v (v term)
@@ -239,7 +242,7 @@ Returns TORSION-PARAMETERS."
                    (fourier-terms entry))
            #'string< :key #'prin1-to-string))
     (nonbond-parameters
-     (list :vdw-type (vdw-type entry) :charge (charge entry)))
+     (list :vdw-type (vdw-type entry)))
     (t entry)))
 
 (defun install-parameter-cache-entry (cache kind table key value provenance)
@@ -277,9 +280,8 @@ symbol lives ONLY in this hash - CHEM:GET-TYPE is just a gethash into it and the
 atom table stores only the integer type index - so without it the nonbond
 parameters cannot be recovered.  The nonbond-table is populated with one
 NONBOND-PARAMETERS per typed atom, keyed by that atom's single
-(atom-name . constitution-context) part; the vdw type is the ATOM-TYPES value and
-the charge is read from the atom with CHEM:GET-CHARGE (the same value
-EnergyAtom::defineForAtom stores).
+(atom-name . constitution-context) part. The vdW type is the ATOM-TYPES value.
+EnergyAtom::defineForAtom reads the current partial charge directly from the atom.
 
 ATOM-TO-CONSTITUTION-CONTEXT is a hash-table mapping each atom to its
 constitution-context.  For every bond, angle, dihedral and improper term in
@@ -334,6 +336,22 @@ Provide an existing cache or NIL if you don't have one yet."
                     (canonicalize-key (list (part a1) (part a2) (part a3)))
                     (make-instance 'angle-parameters :kt kt :t0 t0)
                     provenance))))))
+          ;; Linear bends live in a separate energy component. Share angle keys
+          ;; so assigning both a harmonic and a linear bend signals a conflict.
+          (let ((linear (chem:find-component-or-nil energy-function 'chem::energy-linear-angle)))
+            (when linear
+              (let ((vectors (chem:extract-vectors-as-alist linear)))
+                (flet ((vec (key) (cdr (assoc key vectors))))
+                  (loop for a1 across (vec :atom1)
+                        for a2 across (vec :atom2)
+                        for a3 across (vec :atom3)
+                        for kt across (vec :kt)
+                        when (minep a1 a2 a3)
+                          do (install-parameter-cache-entry
+                              cache :angle (angle-table cache)
+                              (canonicalize-key (list (part a1) (part a2) (part a3)))
+                              (make-instance 'linear-angle-parameters :kt kt)
+                              provenance))))))
           ;; --- dihedrals + impropers (one component, split by PROPER) ---
           (let ((dihedral (chem:energy-function/get-dihedral-component energy-function)))
             (when dihedral
@@ -344,7 +362,7 @@ Provide an existing cache or NIL if you don't have one yet."
                 (chem:walk-dihedral-terms
                  dihedral
                  (lambda (index a1 a2 a3 a4 i1 i2 i3 i4 v n phase proper)
-                   (declare (ignore i1 i2 i3 i4))
+                   (declare (ignore i1 i2 i3 i4 phase))
                    (when (minep a1 a2 a3 a4)
                      (let* ((physical-key (list proper a1 a2 a3 a4))
                             (cache-key
@@ -363,8 +381,7 @@ Provide an existing cache or NIL if you don't have one yet."
                                 (car entry) cache-key))
                        (let ((fc (make-instance 'fourier-term
                                                 :v v :periodicity n
-                                                :phase-rad (if proper phase
-                                                               (improper-term-phase dihedral index)))))
+                                                :phase-rad (improper-term-phase dihedral index))))
                          ;; The physical key still identifies one ordered tuple.
                          ;; Preserve repeated components within that tuple.
                          (if proper
@@ -380,20 +397,13 @@ Provide an existing cache or NIL if you don't have one yet."
                      (install-parameter-cache-entry
                       cache kind table (car entry) (cdr entry) provenance)))
                  physical-torsions))))
-          ;; --- nonbonded (vdw type + partial charge), one entry per typed atom ---
-          ;; Iterate ATOM-TYPES itself: its keys are the typed atoms and its values
-          ;; are the vdw type symbols, so the type is always present.  Charge is read
-          ;; straight off the atom, matching EnergyAtom::defineForAtom.  PART supplies
-          ;; the (atom-name . constitution-context) key and errors if an atom has no
-          ;; constitution-context, the same contract as the bonded walks above.
-          ;; ATOM-TYPES covers the whole AGGREGATE, so MINEP is what keeps this to MOLECULE.
+          ;; ATOM-TYPES spans the aggregate. Only cache this molecule's vdW types.
+          ;; Stereoisomers sharing a constitution context can have different charges.
           (maphash (lambda (atom vdw-type)
                      (when (minep atom)
                        (install-parameter-cache-entry
                         cache :nonbond (nonbond-table cache) (part atom)
-                        (make-instance 'nonbond-parameters
-                                       :vdw-type vdw-type
-                                       :charge (chem:get-charge atom))
+                        (make-instance 'nonbond-parameters :vdw-type vdw-type)
                         provenance)))
                    atom-types))
         cache))))
@@ -638,8 +648,8 @@ ATOMS contains the missing atom or both atoms of the missing bond; ATOM is its f
 
 (defun commit-bonded-from-cache (ef molecule cache keep-interaction-factory group)
   "Coverage guaranteed all bonds+nonbonds present.  Angles/dihedrals/impropers apply
-  skip-if-absent: an absent key is a legitimate SMIRNOFF skip (e.g. a linear-group
-  angle) that real SMIRNOFF would also omit, so skipping reproduces its energy function.
+  skip-if-absent for unassigned terms. Linear bends use the same keys and
+  interaction filter as harmonic angles, with their own energy component.
   GROUP is NIL or the ENERGY-COMPONENT-GROUP this pass's components belong to."
   (when keep-interaction-factory
     (let ((at       (chem:atom-table ef))
@@ -664,7 +674,8 @@ ATOMS contains the missing atom or both atoms of the missing bond; ATOM is its f
                  (when p (chem:add-stretch-term stretch at a1 a2 (kb p) (r0 p))))))
            molecule)))
       (when angle-test
-        (let ((angle (chem:make-energy-angle ef group)))
+        (let ((angle (chem:make-energy-angle ef group))
+              (linear nil))
           (chem:map-angles
            nil
            (lambda (a1 a2 a3)
@@ -672,7 +683,14 @@ ATOMS contains the missing atom or both atoms of the missing bond; ATOM is its f
                (let ((p (gethash (canonicalize-key (list (atom-cache-key a1) (atom-cache-key a2)
                                                          (atom-cache-key a3)))
                                  (angle-table cache))))
-                 (when p (chem:add-angle-term angle at a1 a2 a3 (kt p) (t0 p))))))
+                 (etypecase p
+                   (null nil)
+                   (linear-angle-parameters
+                    (unless linear
+                      (setf linear (chem:make-energy-linear-angle ef group)))
+                    (chem:add-linear-angle-term linear at a1 a2 a3 (kt p)))
+                   (angle-parameters
+                    (chem:add-angle-term angle at a1 a2 a3 (kt p) (t0 p)))))))
            molecule)))
       (when dihedral-test
         (let ((dihedral (chem:make-energy-dihedral ef group)))
@@ -710,8 +728,7 @@ ATOMS contains the missing atom or both atoms of the missing bond; ATOM is its f
 
 ;;; --- harvest after a miss: fill tables + record the signature -------------
 (defun harvest-into-cache (ef molecule cache)
-  "After a real-SMIRNOFF fallback, copy the parameterization into CACHE (bonded + the
-  vdw $type/charge nonbond memo, both via expand-parameter-cache)"
+  "After a SMIRNOFF fallback, copy bonded parameters and vdW types into CACHE."
   (let ((atom-to-context (make-hash-table :test 'eq)))
     (chem:map-atoms nil
                     (lambda (atom)

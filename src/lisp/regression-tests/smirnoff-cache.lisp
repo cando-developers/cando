@@ -211,3 +211,101 @@
 ;; inside the combined dihedral component total
 #+tests(test-true smirnoff-cache-hit-proper-dihedral   (< *proper-delta*   1.0e-6))
 #+tests(test-true smirnoff-cache-hit-improper-dihedral (< *improper-delta* 1.0e-6))
+
+;; The fixture includes proper torsions with phase pi. A single-precision
+;; round trip changes their sine by about 8.7e-8 on cache hits.
+#+tests
+(test-true smirnoff-cache-proper-phase-precision
+  (let* ((leap.core:*force-fields* *cc-force-fields*)
+         (ef (chem:make-energy-function :matter *cc-agg*))
+         (dih (chem:get-dihedral-component ef))
+         (checked 0))
+    (assert *covers-after-miss*)
+    (chem:walk-dihedral-terms
+     dih
+     (lambda (index a b c d i j k l v n phase proper)
+       (declare (ignore a b c d i j k l v n phase))
+       (when proper
+         (multiple-value-bind (cosine sine)
+             (chem:safe-amber-energy-dihedral-term dih index)
+           (when (< cosine -0.999999d0)
+             (assert (< (abs sine) 1d-12))
+             (incf checked))))))
+    (plusp checked)))
+
+;; Reproduce a worker that populates the cache before loading partial charges.
+#+tests
+(test-true smirnoff-cache-current-atom-charge
+  (let* ((leap.core:*force-fields* *cc-force-fields*)
+         (saved (smirnoff:cache *cc-ff*))
+         (cache (make-instance 'smirnoff:parameter-cache)))
+    (flet ((build-table ()
+             (chem:atom-table (chem:make-energy-function :matter *cc-agg*))))
+      (unwind-protect
+           (progn
+             (setf (smirnoff:cache *cc-ff*) cache)
+             (let* ((atom (chem:elt-atom (build-table) 0))
+                    (original (chem:get-charge atom))
+                    (key (smirnoff::atom-cache-key atom))
+                    (entry (gethash key (smirnoff:nonbond-table cache))))
+               (assert entry)
+               (unwind-protect
+                    (progn
+                      ;; Force a miss while retaining every nonbond entry.
+                      (clrhash (smirnoff:bond-table cache))
+                      (assert (not (smirnoff::bonded-cache-covers-molecule-p *cc-mol* cache)))
+                      (chem:set-charge atom -0.625d0)
+                      (assert (= -0.625d0 (chem:elt-charge (build-table) 0)))
+                      (assert (eq entry (gethash key (smirnoff:nonbond-table cache))))
+                      ;; A subsequent hit must pick up another change.
+                      (assert (smirnoff::bonded-cache-covers-molecule-p *cc-mol* cache))
+                      (chem:set-charge atom 0.375d0)
+                      (let ((table (build-table)))
+                        (and (eq atom (chem:elt-atom table 0))
+                             (= 0.375d0 (chem:get-charge atom) (chem:elt-charge table 0)))))
+                 (chem:set-charge atom original))))
+        (setf (smirnoff:cache *cc-ff*) saved)))))
+
+#+tests
+(test-true smirnoff-cache-rejects-vdw-conflict
+  (let* ((cache (make-instance 'smirnoff:parameter-cache))
+         (table (smirnoff:nonbond-table cache))
+         (key (cons :NG :example)))
+    (flet ((install (type)
+             (smirnoff::install-parameter-cache-entry
+              cache :nonbond table key
+              (make-instance 'smirnoff:nonbond-parameters :vdw-type type) nil)))
+      (install :type-a)
+      (and (handler-case (progn (install :type-b) nil)
+             (simple-error (e)
+               (search "Conflicting SMIRNOFF parameters" (princ-to-string e))))
+           (eq :type-a (smirnoff:vdw-type (gethash key table)))))))
+
+
+;; The test force field omits some acetylene bond/torsion parameters.
+;; Exercise angle harvest and replay directly, independent of bond coverage.
+#+tests
+(test-true smirnoff-cache-linear-bends
+  (let* ((leap.core:*force-fields* *cc-force-fields*)
+         (agg (cando:load-mol2 "sys:extensions;cando;src;lisp;regression-tests;data;acetylene.mol2"))
+         (mol (cando:mol agg 0))
+         (cache (make-instance 'smirnoff:parameter-cache)))
+    (chem:setf-force-field-name mol :smirnoff)
+    (chem:do-atoms (a mol)
+      (chem:set-property a :given-atom-type (cons (chem:get-name a) :acetylene)))
+    (let* ((real (handler-bind ((chem:parameterization-error
+                                 (lambda (c)
+                                   (let ((r (find-restart 'chem:skip-missing-parameters c)))
+                                     (when r (invoke-restart r))))))
+                   (chem:make-energy-function :matter agg)))
+           (replay (chem:make-energy-function :matter agg :keep-interaction-factory nil)))
+      (smirnoff::harvest-into-cache real mol cache)
+      (assert (= 2 (hash-table-count (smirnoff:angle-table cache))))
+      (smirnoff::commit-bonded-from-cache
+       replay mol cache (lambda (class) (eq class (find-class 'chem:energy-angle))) nil)
+      (flet ((coefficients (ef)
+               (let ((component (chem:find-component-or-nil ef 'chem::energy-linear-angle)))
+                 (assert (= 2 (chem:number-of-terms component)))
+                 (cdr (assoc :kt (chem:extract-vectors-as-alist component))))))
+        (and (zerop (chem:number-of-terms (chem:get-angle-component replay)))
+             (equalp (coefficients real) (coefficients replay)))))))

@@ -41,7 +41,7 @@
    #:angle-parameters #:kt #:t0
    #:fourier-term #:v #:periodicity #:phase-rad #:fourier-term-equal
    #:torsion-parameters #:fourier-terms #:dihedral-parameters #:improper-parameters
-   #:nonbond-parameters #:vdw-type #:charge
+   #:nonbond-parameters #:vdw-type
    #:parameter-cache #:bond-table #:angle-table #:dihedral-table #:improper-table #:nonbond-table
    #:trained-context-table #:trained-oligomer-table
    #:key-part< #:canonicalize-key #:add-fourier-term
