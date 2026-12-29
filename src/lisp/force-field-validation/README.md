@@ -66,7 +66,7 @@ pair data, and 2 means at least one input failed. A graph import error never
 counts as a successful comparison. Read errors.txt for failed inputs.
 summary.csv counts sites and terms separately. interactions.csv shows
 individual assignments. by-rule.csv groups disagreements by rule.
-charge-differences.csv lists discrepancies between topology and ionization.
+charge-differences.csv compares topology and ionization for legacy TOPOLOGY exports.
 pairs.csv lists raw pair mismatches and whether a kcal conversion accounts
 for them. JSON includes input force field hashes, versions, and checks omitted.
 
@@ -76,10 +76,10 @@ for them. JSON includes input force field hashes, versions, and checks omitted.
   typed records. ATOM stores index, residue number, residue and atom names,
   element, ionization, atomic charge, stereo type, configuration, then x/y/z
   in angstroms. Undefined coordinates are null. EDGE stores explicit bonds.
-  Generic exports use ionization. The Spiroligomer wrapper uses the integer
-  charges in trainer topology definitions. It rejects fractional charges.
-  --strict-ionization forces use of the unaltered ionization values. No
-  protonation, hydrogen generation or coordinate-based repairs are performed.
+  Generic and Spiroligomer exports use ionization for formal charge. The
+  atomic charge field can hold a fractional AM1-BCC charge. For older
+  TOPOLOGY exports, --strict-ionization selects the recorded ionization.
+  The importer preserves the supplied hydrogens and protonation state.
 * The reference uses ForceField.label_molecules and OpenFF Interchange's
   proper and improper collections. It checks the graph after import. It
   preserves Cando stereo annotations for inspection, without reconstructing

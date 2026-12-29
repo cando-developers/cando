@@ -7,6 +7,14 @@
    (properties :initform nil :initarg :properties :accessor properties)
    (bonds :initform nil :initarg :bonds :accessor bonds)))
 
+(defun constitution-atom-formal-charge (atom)
+  "Return the integer formal charge declared in the topology."
+  (let* ((charge (or (getf (properties atom) :charge) 0))
+         (ion (and (realp charge) (truncate charge))))
+    (unless (and (typep ion '(signed-byte 16)) (= charge ion))
+      (error "Invalid formal charge ~s on atom ~s" charge (atom-name atom)))
+    ion))
+
 (defmethod print-object ((obj constitution-atom) stream)
   (if *print-readably*
       (call-next-method)
@@ -919,6 +927,7 @@ Examples:
           for atm = (chem:make-atom (atom-name ca) (element ca))
           do (when (slot-boundp sia 'atom-type)
                (chem:set-atom-type atm (atom-type sia)))
+          do (chem:set-ionization atm (constitution-atom-formal-charge ca))
           do (chem:set-charge atm (if (slot-boundp sia 'atom-charge)
                                       (atom-charge sia)
                                       0.0))

@@ -40,6 +40,7 @@
                   ((slot-boundp stereoisomer-atom 'topology:lk-solvation-atom-type)
                    (topology:lk-solvation-atom-type stereoisomer-atom)))
           do (chem:atom/set-atom-type atm atm-type)
+          do (chem:set-ionization atm (constitution-atom-formal-charge constitution-atom))
           do (chem:atom/set-charge atm atm-charge)
           do (chem:matter/set-property atm :lk-solvation-atom-type atm-lk-solvation-type)
           do (when atm-aromatic
