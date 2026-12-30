@@ -155,6 +155,8 @@
    #:index
    #:next-index
    #:bad-geometry-p
+   #:dkp-planarity-problem #:dkp-planarity-problem-anchor
+   #:dkp-planarity-problem-dihedrals #:dkp-planarity-problem-degrees
    
    #:make-in-plug-bonded-joint-template
    #:make-bonded-joint-template

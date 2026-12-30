@@ -160,37 +160,27 @@
 
 (defparameter *dkp* (chem:make-chem-info-graph (chem:compile-smarts "[C&H1:0]1-[N:1](-[C:2])-[C:3](=[O:4])-[C&H0:5]-[N:6](-[C&H2:7])-[C:8]1(=[O:9])")))
 
+(defstruct dkp-planarity-problem
+  "A transient match on the actual aggregate. ANCHOR is SMARTS atom 5,
+the substituted carbon at the DKP junction. Both amides belong to this ring."
+  anchor dihedrals degrees)
+
 (defun bad-dkp-geometry-p (agg)
   (let* ((mol (chem:content-at agg 0))
-         (mol-graph (chem:make-molecule-graph-from-molecule mol))
-         (matches (chem:boost-graph-vf2 *dkp* mol-graph)))
-    (loop for match in matches
-          for c1 = (elt match 2)
-          for n1 = (elt match 1)
-          for co1 = (elt match 3)
-          for oc1 = (elt match 4)
-          for c1n = (chem:get-name c1)
-          for n1n = (chem:get-name n1)
-          for co1n = (chem:get-name co1)
-          for oc1n = (chem:get-name oc1)
-          for dihed1 = (abs (/ (chem:calculate-dihedral-for-atoms c1 n1 co1 oc1) 0.0174533))
-          for c2 = (elt match 7)
-          for n2 = (elt match 6)
-          for co2 = (elt match 8)
-          for oc2 = (elt match 9)
-          for c2n = (chem:get-name c2)
-          for n2n = (chem:get-name n2)
-          for co2n = (chem:get-name co2)
-          for oc2n = (chem:get-name oc2)
-          for dihed2 = (abs (/ (chem:calculate-dihedral-for-atoms c2 n2 co2 oc2) 0.0174533))
-          when (or (> dihed1 45.0)
-                   (> dihed2 45.0))
-            do (return-from bad-dkp-geometry-p
-                 (format nil "bad-aromatic-geometry-p ~a-~a-~a-~a ~a>45.0  or ~a-~a-~a-~a ~a>45.0"
-                         c1n n1n co1n oc1n (/ dihed1 0.0174533)
-                         c2n n2n co2n oc2n (/ dihed2 0.0174533)
-                         ))))
-  nil)
+         (mol-graph (chem:make-molecule-graph-from-molecule mol)))
+    (loop for match in (chem:boost-graph-vf2 *dkp* mol-graph)
+          for first = (list (elt match 2) (elt match 1) (elt match 3) (elt match 4))
+          for second = (list (elt match 7) (elt match 6) (elt match 8) (elt match 9))
+          for d1 = (abs (/ (apply #'chem:calculate-dihedral-for-atoms first) 0.0174533))
+          for d2 = (abs (/ (apply #'chem:calculate-dihedral-for-atoms second) 0.0174533))
+          when (or (> d1 45.0) (> d2 45.0))
+            do (return
+                 (values
+                  (format nil "bad-dkp-geometry-p ~{~a~^-~} ~,2f deg, ~{~a~^-~} ~,2f deg (limit 45 deg)"
+                          (mapcar #'chem:get-name first) d1 (mapcar #'chem:get-name second) d2)
+                  (make-dkp-planarity-problem :anchor (elt match 5)
+                                              :dihedrals (list first second)
+                                              :degrees (list d1 d2)))))))
 
 (defparameter *planar-aromatic* (chem:make-chem-info-graph (chem:compile-smarts "[*:0]1:[C&H1:1](~[#1:2]):[C&H1:3](-[#1:4]):[*:5]:[*]:[*]1")))
 
@@ -229,11 +219,11 @@
   nil)
 
 (defun bad-geometry-p (agg)
-  "Test for different kinds of common bad geometry 
-- return true if there was any bad geometry and nil if there wasn't"
-  (or (let ((chem:*current-rings* (chem:identify-rings agg)))
-        (when chem:*current-rings*
-          (or (nan-in-coordinates-p agg)
-              (bad-carbon-geometry-p agg)
-              (bad-aromatic-geometry-p agg)
-              (bad-dkp-geometry-p agg))))))
+  "Return the first diagnostic or NIL. A second value may describe the
+problem structurally for consumers that need the affected atoms."
+  (let ((chem:*current-rings* (chem:identify-rings agg)))
+    (when chem:*current-rings*
+      (or (nan-in-coordinates-p agg)
+          (bad-carbon-geometry-p agg)
+          (bad-aromatic-geometry-p agg)
+          (bad-dkp-geometry-p agg)))))
